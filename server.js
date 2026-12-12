@@ -378,6 +378,28 @@ function serveFile(res, file, code = 200) {
 }
 const ASSETLINKS = { relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.use_as_origin'], target: { namespace: 'android_app', package_name: 'com.deepcurrent.app', sha256_cert_fingerprints: ['REPLACE-WITH-PLAY-APP-SIGNING-SHA256'] } };
 
+// ---------- speech-to-text (Groq Whisper, for dictation when the browser has no SpeechRecognition) ----------
+async function handleTranscribe(req, res, user) {
+  const body = await readBody(req);
+  const dataUrl = String(body.audio || '');
+  const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!m) return sendJSON(res, 400, { error: 'No audio received.' });
+  const key = process.env.GROQ_API_KEY;
+  if (!key) return sendJSON(res, 503, { error: 'Transcription is not set up yet.' });
+  try {
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 5_000_000) return sendJSON(res, 400, { error: 'Recording too long — keep it under 30 seconds.' });
+    const fd = new FormData();
+    fd.append('file', new Blob([buf], { type: m[1] || 'audio/webm' }), 'audio.webm');
+    fd.append('model', 'whisper-large-v3-turbo');
+    fd.append('language', 'en');
+    const r = await fetchTimeout('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { 'Authorization': 'Bearer ' + key, 'User-Agent': UA }, body: fd }, 60000);
+    if (!r.ok) { const b = await r.text().catch(() => ''); console.error('transcribe failed', r.status, b.slice(0, 200)); return sendJSON(res, 502, { error: 'Transcription failed, try again.' }); }
+    const j = await r.json();
+    return sendJSON(res, 200, { text: (j.text || '').trim() });
+  } catch (e) { console.error('transcribe error', e.message); return sendJSON(res, 502, { error: 'Transcription failed, try again.' }); }
+}
+
 // ---------- chat handler (SSE) ----------
 async function handleChat(req, res, user) {
   const body = await readBody(req);
@@ -581,6 +603,7 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { id: user.id, email: user.email, name: user.name, picture: user.picture, premium: !!user.premium, isOwner: isOwner(user), googleLinked: !!user.google_sub, usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, integrations: connectedProviders(user.id) });
       }
       if (method === 'POST' && p === '/api/chat') return handleChat(req, res, user);
+      if (method === 'POST' && p === '/api/transcribe') return handleTranscribe(req, res, user);
       if (method === 'GET' && p === '/api/conversations') {
         const rows = db.prepare('SELECT id,title,created_at,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC').all(user.id);
         return sendJSON(res, 200, { conversations: rows });

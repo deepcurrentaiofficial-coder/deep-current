@@ -215,6 +215,25 @@ const ACCESSORIES = { none: '', crown: '👑', shades: '🕶️', headphones: '�
 function loadAvatar() { try { return JSON.parse(localStorage.getItem('dc_avatar') || '{}'); } catch { return {}; } }
 function saveAvatar(a) { localStorage.setItem('dc_avatar', JSON.stringify(a)); }
 function currentAvatar() { const s = loadAvatar(); const p = AVATARS.find(a => a.id === s.preset) || AVATARS[0]; return { preset: p.id, name: s.name || p.name, c1: s.c1 || p.c1, c2: s.c2 || p.c2, c3: s.c3 || p.c3, eyes: s.eyes || 'calm', accessory: s.accessory || 'none', size: s.size || 76, speed: s.speed || 1 }; }
+// Droplet itself moves inside the still circle, driven by JS every frame so it
+// cannot be paused by the browser like a CSS animation can.
+let rippleT = 0;
+function animateRipple() {
+  const img = document.getElementById('rippleImg');
+  if (img) {
+    rippleT += 0.05;
+    const speed = rippleState === 'thinking' ? 2.4 : rippleState === 'searching' ? 2.8 : rippleState === 'sleeping' ? 0.4 : 1;
+    const t = rippleT * speed;
+    const dx = Math.sin(t * 0.9) * 5, dy = Math.sin(t * 1.3) * 5 - 2;
+    const rot = Math.sin(t * 0.7) * 3;
+    const sx = 1 + Math.sin(t * 1.1) * 0.04, sy = 1 + Math.cos(t * 0.9) * 0.05;
+    img.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
+    if (rippleState === 'sleeping') img.style.filter = 'brightness(.6) saturate(.85)';
+    else img.style.filter = '';
+  }
+  requestAnimationFrame(animateRipple);
+}
+requestAnimationFrame(animateRipple);
 function applyAvatar() {
   const a = currentAvatar();
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.setAttribute('stop-color', v); };
@@ -553,10 +572,37 @@ $('#send').onclick = () => send();
 // ---------- Voice to text (dictation, like Muse voice input) ----------
 let dictRecog = null, dictBase = '';
 function stopDictation() { try { if (dictRecog) dictRecog.stop(); } catch {} dictRecog = null; const b = $('#dictateBtn'); if (b) { b.classList.remove('listening'); b.textContent = '🎤'; b.title = 'Voice to text — tap, speak, it types for you'; } const inp = $('#input'); if (inp) inp.placeholder = 'Message Deep Current…'; }
+let dictRecorder = null, dictChunks = [];
+async function dictateWithRecorder(btn) {
+  // Fallback when the browser has no built-in speech recognition: record audio
+  // and transcribe it on the server with Whisper.
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const rec = new MediaRecorder(stream); dictRecorder = rec; dictChunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) dictChunks.push(e.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      btn.classList.remove('listening'); btn.textContent = '🎤';
+      const inp = $('#input'); inp.placeholder = 'Transcribing…';
+      try {
+        const blob = new Blob(dictChunks, { type: rec.mimeType || 'audio/webm' });
+        const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+        const out = await api('/api/transcribe', { method: 'POST', body: JSON.stringify({ audio: b64 }) });
+        if (out.text) inp.value = (inp.value ? inp.value + ' ' : '') + out.text;
+        inp.placeholder = 'Message Deep Current…';
+      } catch { inp.placeholder = 'Transcription failed — try again.'; }
+      dictRecorder = null;
+    };
+    btn.classList.add('listening'); btn.textContent = '🔴'; btn.title = 'Recording… tap to stop and transcribe';
+    $('#input').placeholder = 'Recording… speak now, tap 🎤 to stop';
+    rec.start();
+  } catch { const inp = $('#input'); if (inp) inp.placeholder = 'Microphone blocked — allow mic access and try again.'; }
+}
 $('#dictateBtn').onclick = () => {
+  if (dictRecorder) { try { dictRecorder.stop(); } catch {} return; }
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const btn = $('#dictateBtn');
-  if (!SR) { alert('Voice to text is not available in this browser — try Chrome on Android.'); return; }
+  if (!SR) { dictateWithRecorder(btn); return; }
   if (dictRecog) { stopDictation(); return; }
   const rec = new SR(); dictRecog = rec;
   rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = true;
@@ -572,7 +618,7 @@ $('#dictateBtn').onclick = () => {
     if (final) dictBase += final;
     $('#input').value = (dictBase + interim).trim();
   };
-  rec.onerror = (e) => { stopDictation(); const inp = $('#input'); if (inp) inp.placeholder = 'Voice to text did not start here — mic blocked or not supported. Try Chrome on Android.'; };
+  rec.onerror = (e) => { const wasListening = !!dictRecog; stopDictation(); if (wasListening && e && (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'audio-capture')) { dictateWithRecorder(btn); } else { const inp = $('#input'); if (inp) inp.placeholder = 'Voice to text did not start here — try again or use the recorder.'; } };
   rec.onend = () => { if (dictRecog) { try { rec.start(); } catch { stopDictation(); } } };
   try { rec.start(); } catch { stopDictation(); }
 };
