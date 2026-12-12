@@ -9,7 +9,6 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png">
 <link rel="stylesheet" href="/style.css">
-<script src="https://unpkg.com/three@0.152.2/build/three.min.js"></script>
 </head>
 <body>
 <div id="app">
@@ -31,33 +30,9 @@
   <main>
     <header class="top">
       <div class="ripple-avatar" id="ripple" data-state="idle" title="Ripple — Deep Current water avatar" aria-label="Ripple, your water avatar">
-        <canvas id="rippleCanvas" width="152" height="152" aria-hidden="true"></canvas>
-        <svg viewBox="0 0 100 100" aria-hidden="true">
-          <defs>
-            <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop id="gradStop1" offset="0%" stop-color="#5eead4"/><stop id="gradStop2" offset="55%" stop-color="#14b8a6"/><stop id="gradStop3" offset="100%" stop-color="#0e7490"/>
-            </linearGradient>
-            <clipPath id="dropClip"><path d="M50 4 C50 4 14 42 14 62 A36 36 0 0 0 86 62 C86 42 50 4 50 4 Z"/></clipPath>
-          </defs>
-          <path class="drop" d="M50 4 C50 4 14 42 14 62 A36 36 0 0 0 86 62 C86 42 50 4 50 4 Z" fill="url(#waterGrad)"/>
-          <g clip-path="url(#dropClip)">
-            <path class="wave wave1" d="M0 62 Q12 54 25 62 T50 62 T75 62 T100 62 V100 H0 Z" fill="#2dd4bf" opacity=".55"/>
-            <path class="wave wave2" d="M0 72 Q12 64 25 72 T50 72 T75 72 T100 72 V100 H0 Z" fill="#a7f3d0" opacity=".35"/>
-            <circle class="bubble b1" cx="38" cy="78" r="3.5" fill="#e0f2fe" opacity=".8"/>
-            <circle class="bubble b2" cx="58" cy="84" r="2.5" fill="#e0f2fe" opacity=".7"/>
-            <circle class="bubble b3" cx="48" cy="88" r="2" fill="#e0f2fe" opacity=".6"/>
-          </g>
-          <circle class="eye eye-l" cx="38" cy="58" r="4.5" fill="#042f3a"/>
-          <circle class="eye eye-r" cx="62" cy="58" r="4.5" fill="#042f3a"/>
-          <path class="smile" d="M42 70 Q50 76 58 70" stroke="#042f3a" stroke-width="3" fill="none" stroke-linecap="round"/>
-          <circle class="think-ring" cx="50" cy="50" r="44" fill="none" stroke="#2dd4bf" stroke-width="3" stroke-dasharray="10 14" opacity="0"/>
-          <circle class="search-ring" cx="50" cy="50" r="44" fill="none" stroke="#fde68a" stroke-width="3" stroke-dasharray="6 10" opacity="0"/>
-        </svg>
-        <span class="zzz" aria-hidden="true">Z z z</span>
-        <span class="ripple-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="avatar-acc" id="avatarAcc" aria-hidden="true"></span>
+        <img id="rippleImg" src="/assets/ripple-3d.webp" alt="Ripple, the 3D water droplet avatar">
+        <span class="zzz">Z z z</span>
       </div>
-      <button class="ghost" id="customizeAvatarBtn" style="margin-top:6px;padding:4px 10px;font-size:12px">Customize avatar &amp; voice</button>
       <div class="sub">Five AI models. One $4.99 subscription.</div>
       <div class="muted" id="rippleStatus">Ripple is awake and ready</div>
     </header>
