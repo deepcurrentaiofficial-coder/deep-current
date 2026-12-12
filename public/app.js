@@ -322,6 +322,7 @@ function renderAvatar(v) {
     <h3>Voice</h3>
     <div class="row"><label>Voice engine <select id="voiceEngine"><option value="ripple">Ripple voice — cute &amp; bubbly, matches the droplet</option><option value="realistic">Realistic human voice (online, free)</option><option value="device">Device voice</option></select></label><label>Voice <select id="voiceSel"></select></label><label>Speed <input type="range" id="voiceRate" min="0.7" max="1.4" step="0.1" value="1"></label><label>Pitch <input type="range" id="voicePitch" min="0.7" max="1.3" step="0.1" value="1"></label></div>
     <div class="row"><button id="voiceTest">Hear my voice</button><label><input type="checkbox" id="voiceAuto" style="width:auto"> Read replies out loud automatically</label></div>
+    <p class="muted" id="voiceStatus"></p>
     <p class="muted">Ripple voice is cute, bubbly and high-pitched, like the water droplet himself — not a grown-up human voice. Realistic is a natural human voice, Device is your phone's own voice. Tap the speaker button on any reply to hear just that one.</p></div>`;
   const grid = $('#avGrid');
   AVATARS.forEach(p => {
@@ -346,7 +347,7 @@ function renderAvatar(v) {
   const savedPitch = localStorage.getItem('dc_voice_pitch'); if (savedPitch) $('#voicePitch').value = savedPitch;
   $('#voiceAuto').checked = localStorage.getItem('dc_voice_auto') === '1';
   $('#voiceAuto').onchange = (e) => localStorage.setItem('dc_voice_auto', e.target.checked ? '1' : '0');
-  $('#voiceTest').onclick = () => { const b = $('#voiceTest'); b.textContent = '🔊 Playing…'; let done = false; const restore = () => { if (!done) { done = true; b.textContent = 'Hear my voice'; } }; speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?', restore); setTimeout(restore, 12000); };
+  $('#voiceTest').onclick = () => { const b = $('#voiceTest'); b.textContent = '🔊 Playing…'; setVoiceStatus('Playing…'); const t0 = Date.now(); let done = false; const restore = () => { if (done) return; const left = 3000 - (Date.now() - t0); if (left > 0) { setTimeout(restore, left); return; } done = true; b.textContent = 'Hear my voice'; }; speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?', () => { restore(); setVoiceStatus(''); }); setTimeout(restore, 12000); };
 }
 let realisticAudio = null;
 function stopRealistic() { if (realisticAudio) { try { realisticAudio.pause(); } catch {} realisticAudio = null; } }
@@ -363,7 +364,7 @@ async function playRealistic(text, onend) {
       const ok = await new Promise(res => { const a = new Audio(url); realisticAudio = a; a.onended = () => res(true); a.onerror = () => res(false); a.play().catch(() => res(false)); });
       if (!ok) throw new Error('tts failed');
     } catch { // fall back to the device voice for the rest
-      if (!('speechSynthesis' in window)) { if (onend) onend(); return; }
+      if (!('speechSynthesis' in window) || !speechSynthesis.getVoices().length) { setVoiceStatus('Voice could not play in this browser — try Chrome on Android.'); if (onend) onend(); return; }
       const u = new SpeechSynthesisUtterance(chunks.slice(chunks.indexOf(c)).join(' ').slice(0, 1000));
       const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
       if (vs[idx]) u.voice = vs[idx]; u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
@@ -372,6 +373,7 @@ async function playRealistic(text, onend) {
   }
   if (onend) onend();
 }
+function setVoiceStatus(msg) { const el = document.getElementById('voiceStatus'); if (el) el.textContent = msg; }
 function speakText(text, onend) {
   stopRealistic();
   try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
@@ -383,6 +385,7 @@ function speakText(text, onend) {
   if (!vs.length && engine !== 'realistic') {
     // This browser has no device voices at all (headless/test browsers): fall
     // back to the online voice so "Hear my voice" still plays real audio.
+    setVoiceStatus('No device voices in this browser — playing the online voice instead.');
     playRealistic(text, onend); return;
   }
   if (engine === 'ripple') {
