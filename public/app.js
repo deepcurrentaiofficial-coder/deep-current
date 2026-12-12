@@ -378,6 +378,11 @@ function speakText(text, onend) {
   if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); if (onend) onend(); return; }
   const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
   const vs = speechSynthesis.getVoices();
+  if (!vs.length && engine !== 'realistic') {
+    // This browser has no device voices at all (headless/test browsers): fall
+    // back to the online voice so "Hear my voice" still plays real audio.
+    playRealistic(text, onend); return;
+  }
   if (engine === 'ripple') {
     // Cute, bubbly character voice to match the droplet: pick the friendliest
     // voice on the device, pitch it up, speak a touch faster.
@@ -389,7 +394,7 @@ function speakText(text, onend) {
     if (vs[idx]) u.voice = vs[idx];
     u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
   }
-  if (onend) u.onend = onend;
+  if (onend) { u.onend = onend; u.onerror = onend; }
   speechSynthesis.speak(u);
 }
 async function renderGoals(v) {
