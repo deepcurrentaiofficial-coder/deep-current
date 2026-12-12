@@ -21,15 +21,15 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
 /* Ripple — living water avatar. Always moving like water; its state changes
    with what the app is doing: idle, listening, thinking, searching, happy,
    waking, sleeping. Pure CSS/SVG, no heavy 3D library, so it costs the server nothing. */
-.ripple-avatar{width:76px;height:76px;margin:0 auto;position:relative;filter:drop-shadow(0 0 14px rgba(45,212,191,.45));animation:rippleBob 4s ease-in-out infinite;cursor:pointer}
-.ripple-avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;animation:ripple3DTilt 5s ease-in-out infinite;box-shadow:0 0 18px rgba(45,212,191,.35)}
-@keyframes ripple3DTilt{0%,100%{transform:perspective(320px) rotateY(-11deg) rotateX(4deg) scale(1)}25%{transform:perspective(320px) rotateY(0deg) rotateX(0deg) scale(1.02,0.98)}50%{transform:perspective(320px) rotateY(11deg) rotateX(-3deg) scale(1)}75%{transform:perspective(320px) rotateY(0deg) rotateX(2deg) scale(0.99,1.02)}}
-.ripple-avatar .zzz{position:absolute;top:-8px;right:-16px;font-size:13px;font-weight:700;opacity:0}
+.ripple-avatar{width:76px;height:76px;margin:0 auto;position:relative;overflow:hidden;border-radius:50%;filter:drop-shadow(0 0 14px rgba(45,212,191,.45));cursor:pointer}
+.ripple-avatar img{width:116%;height:116%;margin:-8% 0 0 -8%;object-fit:cover;display:block;animation:rippleMoveInside 5s ease-in-out infinite;transform-origin:center}
+@keyframes rippleMoveInside{0%,100%{transform:translate(0,0) rotate(-2deg) scale(1)}25%{transform:translate(2px,-4px) rotate(1deg) scale(1.03,0.97)}50%{transform:translate(-2px,2px) rotate(2deg) scale(0.98,1.03)}75%{transform:translate(1px,3px) rotate(-1deg) scale(1.02,0.99)}}
+.ripple-avatar .zzz{position:absolute;top:2px;right:4px;font-size:13px;font-weight:700;opacity:0;text-shadow:0 0 4px #000}
 .ripple-avatar[data-state="sleeping"] img{animation-duration:8s;filter:brightness(.6) saturate(.85)}
 .ripple-avatar[data-state="sleeping"] .zzz{opacity:1}
 .ripple-avatar[data-state="thinking"] img{animation-duration:1.4s}
 .ripple-avatar[data-state="searching"] img{animation-duration:1.1s}
-.ripple-avatar[data-state="happy"] img{animation:ripple3DTilt .6s ease-in-out 3}
+.ripple-avatar[data-state="happy"] img{animation:rippleMoveInside .6s ease-in-out 3}
 .ripple-avatar[data-state="listening"] img{animation-duration:2.4s}
 .ripple-avatar svg{width:100%;height:100%;display:block;overflow:visible}
 .ripple-avatar .wave{animation:waveSlide 3.2s linear infinite}
