@@ -24,7 +24,7 @@ async function api(path, opts = {}) {
 async function refreshAccount() {
   state.account = await api('/api/account');
   const a = state.account;
-  $('#usageLine').textContent = a.premium ? 'Premium — unlimited messages' : `Free: ${a.usedToday}/${a.freePerDay} messages today`;
+  $('#usageLine').textContent = a.premium ? 'Premium — no daily limit' : `Free: ${a.usedToday}/${a.freePerDay} messages today`;
 }
 function addMsg(role, content, meta) {
   const d = document.createElement('div');
@@ -194,7 +194,7 @@ function renderUpgrade(v) {
   if (state.platform === 'play') {
     // Play build: ONLY Google Play Billing, zero Stripe links / steering text.
     v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
-      <p>Premium removes the daily message limit, subject to a high fair-use cap that exists to keep the service running for everyone.</p>
+      <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out.</p>
       <div class="paywall">
         <div class="plan"><b>$4.99 / month</b><p class="muted">deep_current_premium_monthly — auto-renews monthly until cancelled.</p><button id="playMonthly">Subscribe — $4.99/mo</button></div>
         <div class="plan"><b>$49.99 / year</b><p class="muted">deep_current_premium_yearly — auto-renews yearly until cancelled.</p><button id="playYearly">Subscribe — $49.99/yr</button></div>
@@ -224,7 +224,7 @@ function renderUpgrade(v) {
   }
   // Web: the four Stripe links, exactly as specified.
   v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
-    <p>Premium removes the daily message limit, subject to a high fair-use cap that exists to keep the service running for everyone. ${a.premium ? '<span class="tag">Premium active</span>' : 'Free plan: 15 messages/day.'}</p>
+    <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out. ${a.premium ? '<span class="tag">Premium active</span>' : 'Free plan: 15 messages/day.'}</p>
     <div class="paywall">
       <div class="plan"><b>$4.99 / month</b><p class="muted">Monthly subscription — renews monthly until cancelled.</p><a href="${STRIPE_LINKS.monthly}" target="_blank" rel="noopener">Subscribe — $4.99/mo</a></div>
       <div class="plan"><b>$49.99 / year</b><p class="muted">Yearly subscription — renews yearly until cancelled.</p><a href="${STRIPE_LINKS.yearly}" target="_blank" rel="noopener">Subscribe — $49.99/yr</a></div>

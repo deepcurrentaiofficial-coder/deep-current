@@ -166,6 +166,29 @@ const PERSONAS = {
   'study': 'You are Deep Current, a study buddy. Explain things simply, quiz the user, break topics into steps, and encourage practice. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
 };
 const FREE_PER_DAY = 15;
+// Premium never hits a hard "you're out of credits" wall. After a very high
+// soft fair-use level the user keeps chatting, just on the Fast model, so a
+// paying user is never locked out mid-day. Free stays a clear 15/day.
+const PREMIUM_SOFT_DAILY = 300;
+// One user hogging the AI backend must not bog the server down for everyone:
+// at most 4 AI calls run at once, the rest queue briefly, then fall back.
+const MAX_CONCURRENT_AI = 4;
+let aiActive = 0;
+const aiWaiters = [];
+function acquireAiSlot(timeoutMs = 30000) {
+  if (aiActive < MAX_CONCURRENT_AI) { aiActive++; return Promise.resolve(true); }
+  return new Promise(resolve => {
+    const t = setTimeout(() => { const i = aiWaiters.indexOf(entry); if (i >= 0) aiWaiters.splice(i, 1); resolve(false); }, timeoutMs);
+    const entry = () => { clearTimeout(t); aiActive++; resolve(true); };
+    aiWaiters.push(entry);
+  });
+}
+function releaseAiSlot() {
+  aiActive = Math.max(0, aiActive - 1);
+  const next = aiWaiters.shift();
+  if (next) next();
+}
+const chatInFlight = new Set();
 const FAIL_TEXT = 'Sorry, try again in a moment.';
 
 // ---------- http helpers ----------
@@ -359,7 +382,6 @@ const ASSETLINKS = { relation: ['delegate_permission/common.handle_all_urls', 'd
 async function handleChat(req, res, user) {
   const body = await readBody(req);
   const text = String(body.message || '').trim();
-  const modelKey = MODELS[body.model] ? body.model : 'auto';
   const personaKey = PERSONAS[body.persona] ? body.persona : 'default';
   if (!text) return sendJSON(res, 400, { error: 'Empty message.' });
   if (text.length > 8000) return sendJSON(res, 400, { error: 'Message too long.' });
@@ -367,8 +389,17 @@ async function handleChat(req, res, user) {
   const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
   const used = usage ? usage.count : 0;
   if (!user.premium && used >= FREE_PER_DAY) {
-    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Upgrade to Premium for unlimited messages.` });
+    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Your free messages reset at midnight Eastern. Upgrade to Premium for no daily limit.` });
   }
+  // Premium soft fair-use: never block, just switch to the Fast model so the
+  // user keeps chatting instead of hitting a "credits used up" wall.
+  let throttled = false;
+  let modelKey = MODELS[body.model] ? body.model : 'auto';
+  if (user.premium && used >= PREMIUM_SOFT_DAILY) { modelKey = 'fast'; throttled = true; }
+  // One chat at a time per user — a double-send must not eat two slots or
+  // queue up behind itself and look like the server hung.
+  if (chatInFlight.has(user.id)) return sendJSON(res, 429, { error: 'Already answering your last message — give it a moment.' });
+  chatInFlight.add(user.id);
   const convId = body.conversationId || uid();
   let conv = db.prepare('SELECT * FROM conversations WHERE id=? AND user_id=?').get(convId, user.id);
   if (!conv) {
@@ -394,14 +425,18 @@ async function handleChat(req, res, user) {
   const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
   let full = '', ok = false;
   const model = MODELS[modelKey];
-  for (const g of model.groq) {
+  // Queue for a shared AI slot so a busy moment slows replies instead of
+  // overloading the backend and failing everyone at once.
+  const hasSlot = await acquireAiSlot(30000);
+  try {
+  if (hasSlot) for (const g of model.groq) {
     try {
       ok = await groqStream(g, messages, tok => { full += tok; send('token', { token: tok }); });
       if (ok && full.trim()) break;
       full = ''; ok = false;
     } catch { ok = false; full = ''; }
   }
-  if (!ok || !full.trim()) {
+  if (hasSlot && (!ok || !full.trim())) {
     full = '';
     try {
       const p = await pollinationsReply(messages);
@@ -409,10 +444,11 @@ async function handleChat(req, res, user) {
       else { const g = await pollinationsGet(text); if (g) { full = g; ok = true; send('token', { token: g }); } }
     } catch { ok = false; }
   }
+  } finally { if (hasSlot) releaseAiSlot(); chatInFlight.delete(user.id); }
   if (!ok || !full.trim()) {
     // Total failure: only the generic line, never technical details. Not counted.
     send('token', { token: FAIL_TEXT });
-    send('done', { conversationId: convId, model: model.label, modelKey, sources, success: false, remaining: user.premium ? null : FREE_PER_DAY - used });
+    send('done', { conversationId: convId, model: model.label, modelKey, sources, success: false, throttled, remaining: user.premium ? null : FREE_PER_DAY - used });
     db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(), convId, 'assistant', FAIL_TEXT, modelKey);
     return res.end();
   }
@@ -420,7 +456,7 @@ async function handleChat(req, res, user) {
     .run(uid(), convId, 'assistant', full, modelKey, sources.length ? JSON.stringify(sources) : null);
   db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(user.id, day);
   const remaining = user.premium ? null : Math.max(0, FREE_PER_DAY - (used + 1));
-  send('done', { conversationId: convId, model: model.label, modelKey, sources, success: true, remaining });
+  send('done', { conversationId: convId, model: model.label, modelKey, sources, success: true, throttled, throttledNote: throttled ? 'Heavy use today — switched to Fast so you can keep chatting.' : null, remaining });
   res.end();
 }
 
