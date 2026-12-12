@@ -23,7 +23,7 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
    waking, sleeping. Pure CSS/SVG, no heavy 3D library, so it costs the server nothing. */
 .ripple-avatar{width:76px;height:76px;margin:0 auto;position:relative;overflow:hidden;border-radius:50%;filter:drop-shadow(0 0 14px rgba(45,212,191,.45));cursor:pointer}
 #rippleWrap{transition:transform .45s ease;transform-origin:center;position:relative;z-index:5}
-#rippleWrap.call-mode{transform:scale(1.9) translateY(14px);filter:drop-shadow(0 0 24px rgba(45,212,191,.65))}
+#rippleWrap.call-mode{transform:scale(1.9) translateY(26px);filter:drop-shadow(0 0 24px rgba(45,212,191,.65))}
 .ripple-avatar img{width:128%;height:128%;margin:-14% 0 0 -14%;object-fit:cover;display:block;transform-origin:center;will-change:transform}
 @keyframes rippleMoveInside{0%,100%{transform:translate(0,0) rotate(-3deg) scale(1)}25%{transform:translate(5px,-6px) rotate(2deg) scale(1.06,0.94)}50%{transform:translate(-5px,3px) rotate(3deg) scale(0.95,1.06)}75%{transform:translate(3px,5px) rotate(-2deg) scale(1.04,0.97)}}
 .ripple-avatar .zzz{position:absolute;top:2px;right:4px;font-size:13px;font-weight:700;opacity:0;display:none;text-shadow:0 0 4px #000}
