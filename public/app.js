@@ -30,7 +30,7 @@ async function refreshAccount() {
 // thinking = AI replying, searching = web research / Gmail / Calendar / Drive,
 // listening = typing, happy = reply landed, sleeping = 90s no activity,
 // waking = first touch after sleep. Tap Ripple to wake / say hi.
-const RIPPLE_LABELS = { idle: 'Ripple is awake and ready', listening: 'Ripple is listening…', thinking: 'Ripple is thinking…', searching: 'Ripple is searching…', happy: 'Ripple got it!', waking: 'Ripple is waking up…', sleeping: 'Ripple is sleeping… tap to wake' };
+const RIPPLE_LABELS = { idle: 'Ripple is awake and ready', listening: 'Ripple is listening…', thinking: 'Ripple is thinking…', searching: 'Ripple is searching…', happy: 'Ripple got it!', speaking: 'Ripple is speaking…', waking: 'Ripple is waking up…', sleeping: 'Ripple is sleeping… tap to wake' };
 let rippleState = 'idle', rippleSleepTimer = null, rippleHappyTimer = null;
 function setRipple(s) {
   const el = $('#ripple'); if (!el) return;
@@ -145,7 +145,7 @@ function setCallTranscript(t) { const el = $('#callTranscript'); if (el) el.text
 function speakCallReply(text) {
   if (!text) return;
   const panel = $('#callPanel'); if (panel) panel.dataset.speaking = '1';
-  setCallStatus('Ripple is speaking…'); setRipple('happy');
+  setCallStatus('Ripple is speaking…'); setRipple('speaking');
   let restarted = false;
   const restart = () => {
     if (restarted) return; restarted = true;
@@ -267,6 +267,7 @@ function startCallListening() {
 }
 function startCall() {
   callMode = true; callBusy = false; callMuted = false;
+  const rw = document.getElementById('rippleWrap'); if (rw) rw.classList.add('call-mode');
   $('#callPanel').hidden = false; $('#callBtn').textContent = '🎙️ In call…';
   setCallStatus('Voice call started — tap Start talking, then speak');
   setRipple('waking');
@@ -281,6 +282,7 @@ function endCall() {
   try { callRecorder = null; } catch {}
   try { stopRealistic(); } catch {}
   try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
+  try { const rw = document.getElementById('rippleWrap'); if (rw) rw.classList.remove('call-mode'); } catch {}
   try { setRipple('idle'); setCallStatus('Voice call — tap Start to talk'); } catch {}
 }
 async function loadFollowups() {
@@ -321,9 +323,20 @@ function animateRipple() {
     rippleT += 0.016;
     const speed = rippleState === 'thinking' ? 1.6 : rippleState === 'searching' ? 1.8 : rippleState === 'sleeping' ? 0.3 : 1;
     const t = rippleT * speed;
-    const dx = Math.sin(t * 0.9) * 3, dy = Math.sin(t * 1.3) * 3 - 1;
-    const rot = Math.sin(t * 0.7) * 1.5;
-    const sx = 1 + Math.sin(t * 1.1) * 0.02, sy = 1 + Math.cos(t * 0.9) * 0.025;
+    let dx = Math.sin(t * 0.9) * 3, dy = Math.sin(t * 1.3) * 3 - 1;
+    let rot = Math.sin(t * 0.7) * 1.5;
+    let sx = 1 + Math.sin(t * 1.1) * 0.02, sy = 1 + Math.cos(t * 0.9) * 0.025;
+    if (rippleState === 'speaking') {
+      // Talking: fast rhythmic squash-and-stretch + bob, like a mouth
+      // opening and closing — the droplet visibly talks while it speaks.
+      // Still inside this one animator: nothing else may write the img
+      // transform, or the avatar seizes again (Dec 12 fix).
+      const tt = rippleT * 7;
+      dy += Math.sin(tt) * 2.5;
+      sx = 1 - Math.sin(tt) * 0.05;
+      sy = 1 + Math.sin(tt) * 0.07;
+      rot = Math.sin(tt * 0.5) * 2;
+    }
     img.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
     if (rippleState === 'sleeping') img.style.filter = 'brightness(.6) saturate(.85)';
     else img.style.filter = '';
@@ -467,19 +480,29 @@ async function playRealistic(text, onend) {
   if (onend) onend();
 }
 function setVoiceStatus(msg) { const el = document.getElementById('voiceStatus'); if (el) el.textContent = msg; }
+let speakToken = 0;
 function speakText(text, onend) {
   stopRealistic();
   try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
+  // The avatar visibly talks while it speaks: 'speaking' drives the talking
+  // squash-and-stretch in the single avatar animator.
+  const myToken = ++speakToken;
+  let doneFired = false;
+  const doneOnce = () => { if (doneFired) return; doneFired = true; if (myToken === speakToken && !callMode && rippleState === 'speaking') setRipple('idle'); if (onend) onend(); };
+  setRipple('speaking');
+  // Safety net: if the browser never reports the voice finished, stop the
+  // talking animation once the reply should have finished playing.
+  setTimeout(() => { if (myToken === speakToken && !callMode && rippleState === 'speaking') setRipple('idle'); }, Math.min(30000, Math.max(4000, text.length * 90)) + 1000);
   const engine = localStorage.getItem('dc_voice_engine') || 'ripple';
-  if (engine === 'realistic') { playRealistic(text, onend); return; }
-  if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); if (onend) onend(); return; }
+  if (engine === 'realistic') { playRealistic(text, doneOnce); return; }
+  if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); doneOnce(); return; }
   const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
   const vs = speechSynthesis.getVoices();
   if (!vs.length && engine !== 'realistic') {
     // This browser has no device voices at all (headless/test browsers): fall
     // back to the online voice so "Hear my voice" still plays real audio.
     setVoiceStatus('No device voices in this browser — playing the online voice instead.');
-    playRealistic(text, onend); return;
+    playRealistic(text, doneOnce); return;
   }
   if (engine === 'ripple') {
     // Voice that matches the droplet's looks: cute, bubbly, high and bouncy,
@@ -494,7 +517,7 @@ function speakText(text, onend) {
     if (vs[idx]) u.voice = vs[idx];
     u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
   }
-  if (onend) { u.onend = onend; u.onerror = onend; }
+  u.onend = doneOnce; u.onerror = doneOnce;
   speechSynthesis.speak(u);
 }
 async function renderGoals(v) {
