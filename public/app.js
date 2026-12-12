@@ -340,7 +340,7 @@ function animateRipple() {
       rot = Math.sin(tt * 0.4) * 1;
       const rhythm = Math.abs(Math.sin(tt * 1.9) * 0.65 + Math.sin(tt * 3.1 + 1.3) * 0.35);
       const open = Math.min(1, 0.15 + rhythm * 0.85 + mouthKick);
-      if (mouth) { mouth.style.opacity = '1'; mouth.style.transform = `scale(${(0.8 + open * 0.3).toFixed(2)}, ${(0.2 + open).toFixed(2)})`; }
+      if (mouth) { mouth.style.opacity = '1'; mouth.style.transform = `scale(${(0.85 + open * 0.3).toFixed(2)}, ${(0.45 + open * 0.75).toFixed(2)})`; }
     } else if (mouth) { mouth.style.opacity = '0'; }
     wrap.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
   }
