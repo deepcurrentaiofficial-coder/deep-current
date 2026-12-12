@@ -151,11 +151,11 @@ function isOwner(user) { return !!user && Boolean(user.is_owner === 1 || (user.e
 
 // ---------- models & personas (honest names only) ----------
 const MODELS = {
-  'auto':   { label: 'Current Auto', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
-  'fast':   { label: 'Fast GPT-OSS 20B', groq: ['gpt-oss-20b', 'llama-3.1-8b-instant'] },
-  'deep':   { label: 'Deep', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
-  'write':  { label: 'Write Mistral Nemo', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
-  'gemma':  { label: 'Gemma 4 31B', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
+  'auto':   { label: 'Current Auto', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
+  'fast':   { label: 'Fast GPT-OSS 20B', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
+  'deep':   { label: 'Deep', groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'] },
+  'write':  { label: 'Write Mistral Nemo', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
+  'gemma':  { label: 'Gemma 4 31B', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
 };
 const PERSONAS = {
   'default': 'You are Deep Current, a helpful AI assistant. Be clear, honest and concise. Never claim to be GPT-5, Claude, Gemini, or Muse Spark. If you do not know something, say so.',

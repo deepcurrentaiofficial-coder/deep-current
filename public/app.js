@@ -87,6 +87,8 @@ async function openConv(id) {
 }
 async function send(retryText, retried) {
   const input = $('#input');
+  // A click handler passes a PointerEvent as the first arg — ignore non-strings.
+  if (retryText && typeof retryText !== 'string') retryText = undefined;
   const text = retryText || input.value.trim();
   if (!text) return;
   if (!retryText) input.value = '';
@@ -547,7 +549,7 @@ document.addEventListener('click', async (e) => {
   alert(r.message || 'Report saved.');
   b.textContent = 'Reported ✓';
 });
-$('#send').onclick = send;
+$('#send').onclick = () => send();
 // ---------- Voice to text (dictation, like Muse voice input) ----------
 let dictRecog = null, dictBase = '';
 function stopDictation() { try { if (dictRecog) dictRecog.stop(); } catch {} dictRecog = null; const b = $('#dictateBtn'); if (b) { b.classList.remove('listening'); b.textContent = '🎤'; b.title = 'Voice to text — tap, speak, it types for you'; } const inp = $('#input'); if (inp) inp.placeholder = 'Message Deep Current…'; }
@@ -570,7 +572,7 @@ $('#dictateBtn').onclick = () => {
     if (final) dictBase += final;
     $('#input').value = (dictBase + interim).trim();
   };
-  rec.onerror = () => stopDictation();
+  rec.onerror = (e) => { stopDictation(); const inp = $('#input'); if (inp) inp.placeholder = 'Voice to text did not start here — mic blocked or not supported. Try Chrome on Android.'; };
   rec.onend = () => { if (dictRecog) { try { rec.start(); } catch { stopDictation(); } } };
   try { rec.start(); } catch { stopDictation(); }
 };
@@ -581,8 +583,8 @@ $('#callEnd').onclick = endCall;
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
 $('#input').addEventListener('input', () => { if ($('#input').value.trim()) setRipple('listening'); });
 $('#ripple').addEventListener('click', () => { if (rippleState === 'sleeping') setRipple('waking'); else setRipple('happy'); });
-$('#customizeAvatarBtn').onclick = () => showView('avatar');
-$('#newChat').onclick = () => { state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); };
+const cab = $('#customizeAvatarBtn'); if (cab) cab.onclick = () => showView('avatar');
+const ncb = $('#newChat'); if (ncb) ncb.onclick = () => { state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); };
 document.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => showView(b.dataset.nav));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 (async () => {
