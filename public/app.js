@@ -573,7 +573,7 @@ async function signInGoogle() {
 }
 document.addEventListener('click', async (e) => {
   const sp = e.target.closest('[data-speak]');
-  if (sp) { const msg = sp.closest('.msg'); const label = sp.textContent; sp.textContent = '🔊 Playing…'; speakText(msg ? msg.firstElementChild.textContent : '', () => { sp.textContent = label; }); return; }
+  if (sp) { const msg = sp.closest('.msg'); const label = sp.textContent; sp.textContent = '🔊 Playing…'; const t0 = Date.now(); let done = false; const restore = () => { if (done) return; const left = 3000 - (Date.now() - t0); if (left > 0) { setTimeout(restore, left); return; } done = true; sp.textContent = label; }; speakText(msg ? msg.firstElementChild.textContent : '', restore); setTimeout(restore, 12000); return; }
   const b = e.target.closest('[data-report]');
   if (!b) return;
   const reason = prompt('Report this reply — what is wrong with it? (optional)', '') || 'Reported';
