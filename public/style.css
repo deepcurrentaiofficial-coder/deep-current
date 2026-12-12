@@ -22,6 +22,9 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
    with what the app is doing: idle, listening, thinking, searching, happy,
    waking, sleeping. Pure CSS/SVG, no heavy 3D library, so it costs the server nothing. */
 .ripple-avatar{width:76px;height:76px;margin:0 auto;position:relative;filter:drop-shadow(0 0 14px rgba(45,212,191,.45));animation:rippleBob 4s ease-in-out infinite;cursor:pointer}
+.ripple-avatar canvas{width:100%;height:100%;display:block}
+.ripple-avatar.has-3d svg,.ripple-avatar.has-3d .zzz,.ripple-avatar.has-3d .ripple-dots{display:none}
+.ripple-avatar:not(.has-3d) canvas{display:none}
 .ripple-avatar svg{width:100%;height:100%;display:block;overflow:visible}
 .ripple-avatar .wave{animation:waveSlide 3.2s linear infinite}
 .ripple-avatar .wave2{animation-duration:4.6s;animation-direction:reverse}

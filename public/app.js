@@ -36,6 +36,7 @@ function setRipple(s) {
   const el = $('#ripple'); if (!el) return;
   if (rippleState === 'sleeping' && s !== 'sleeping' && s !== 'waking') setRipple('waking');
   rippleState = s; el.dataset.state = s;
+  if (window.ripple3D) window.ripple3D.state = s;
   const st = $('#rippleStatus'); if (st) st.textContent = RIPPLE_LABELS[s] || RIPPLE_LABELS.idle;
   clearTimeout(rippleSleepTimer);
   if (s !== 'sleeping') rippleSleepTimer = setTimeout(() => setRipple('sleeping'), 90000);
@@ -219,6 +220,65 @@ function applyAvatar() {
   const rip = $('#ripple'); if (rip) { rip.style.width = a.size + 'px'; rip.style.height = a.size + 'px'; rip.style.setProperty('--av-speed', a.speed); rip.dataset.eyes = a.eyes; }
   const acc = $('#avatarAcc'); if (acc) acc.textContent = ACCESSORIES[a.accessory] || '';
   const nm = $('#avatarName'); if (nm) nm.textContent = a.name;
+  if (window.ripple3D) window.ripple3D.setColor(a.c2);
+}
+// ---------- Real 3D Ripple (Three.js): glossy water droplet, wobbles like water,
+// spins when thinking, droops when sleeping. Falls back to the 2D SVG if WebGL/CDN fails.
+function initRipple3D() {
+  try {
+    if (typeof THREE === 'undefined') return false;
+    const canvas = document.getElementById('rippleCanvas'); if (!canvas) return false;
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100); camera.position.set(0, 0, 5.2);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+    const key = new THREE.DirectionalLight(0xffffff, 1.1); key.position.set(2, 3, 4); scene.add(key);
+    const rim = new THREE.DirectionalLight(0x2dd4bf, 0.9); rim.position.set(-3, 1, -2); scene.add(rim);
+    // Teardrop via lathe
+    const pts = [];
+    for (let i = 0; i <= 24; i++) { const t = i / 24; const a = Math.PI * t; const r = Math.sin(a) * (1 - t * 0.55) * 1.05; pts.push(new THREE.Vector2(Math.max(r, 0.001), 1.55 - t * 2.6)); }
+    const geo = new THREE.LatheGeometry(pts, 48);
+    const mat = new THREE.MeshPhysicalMaterial({ color: 0x14b8a6, roughness: 0.12, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.1, transmission: 0.25, transparent: true, opacity: 0.96 });
+    const drop = new THREE.Mesh(geo, mat); scene.add(drop);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x042f3a });
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 16), eyeMat); eyeL.position.set(-0.38, 0.25, 0.92); scene.add(eyeL);
+    const eyeR = eyeL.clone(); eyeR.position.x = 0.38; scene.add(eyeR);
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.05, 8, 24, Math.PI), new THREE.MeshBasicMaterial({ color: 0x042f3a }));
+    smile.position.set(0, 0.05, 0.92); smile.rotation.z = Math.PI; scene.add(smile);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.04, 8, 64), new THREE.MeshBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0 }));
+    ring.rotation.x = Math.PI / 2.4; scene.add(ring);
+    // Bubbles inside
+    const bubbles = [];
+    for (let i = 0; i < 6; i++) { const b = new THREE.Mesh(new THREE.SphereGeometry(0.07 + Math.random() * 0.05, 10, 10), new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.75 })); b.position.set((Math.random() - 0.5) * 0.9, -0.8 + Math.random() * 1.4, 0.5); b.userData.speed = 0.3 + Math.random() * 0.4; scene.add(b); bubbles.push(b); }
+    const group = new THREE.Group(); group.add(drop); group.add(eyeL); group.add(eyeR); group.add(smile); scene.add(group);
+    // Note: eyes/smile/ring were added to scene, not group — move them into group for wobble
+    scene.remove(eyeL); scene.remove(eyeR); scene.remove(smile); group.add(eyeL); group.add(eyeR); group.add(smile);
+    let t = 0;
+    window.ripple3D = {
+      setColor(hex) { try { mat.color.set(hex); } catch {} },
+      state: 'idle',
+    };
+    const clock = () => {
+      t += 0.016;
+      const s = window.ripple3D.state || rippleState || 'idle';
+      const speed = s === 'thinking' ? 2.2 : s === 'searching' ? 2.8 : s === 'sleeping' ? 0.35 : 1;
+      group.rotation.y += 0.008 * speed;
+      group.rotation.z = Math.sin(t * 0.7) * 0.04;
+      const wob = 1 + Math.sin(t * 2.2 * speed) * 0.035;
+      group.scale.set(wob, s === 'sleeping' ? 0.88 : 1 + Math.sin(t * 1.8 * speed) * 0.04, wob);
+      eyeL.scale.y = eyeR.scale.y = s === 'sleeping' ? 0.12 : 1;
+      ring.material.opacity = (s === 'thinking' || s === 'searching') ? 0.85 : 0;
+      ring.rotation.z += 0.03 * speed;
+      key.intensity = s === 'sleeping' ? 0.45 : 1.1;
+      bubbles.forEach(b => { b.position.y += 0.008 * b.userData.speed * speed; if (b.position.y > 0.9) b.position.y = -0.9; });
+      renderer.render(scene, camera);
+      requestAnimationFrame(clock);
+    };
+    document.getElementById('ripple').classList.add('has-3d');
+    clock();
+    return true;
+  } catch { return false; }
 }
 function renderAvatar(v) {
   const a = currentAvatar();
@@ -477,6 +537,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   if (q.get('auth_error')) { alert(q.get('auth_error')); history.replaceState({}, '', '/'); }
   await refreshAccount();
   applyAvatar();
+  initRipple3D();
   setRipple('idle');
   await loadConvs();
   await loadFollowups();

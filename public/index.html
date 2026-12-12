@@ -9,6 +9,7 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png">
 <link rel="stylesheet" href="/style.css">
+<script src="https://unpkg.com/three@0.152.2/build/three.min.js"></script>
 </head>
 <body>
 <div id="app">
@@ -30,6 +31,7 @@
   <main>
     <header class="top">
       <div class="ripple-avatar" id="ripple" data-state="idle" title="Ripple — Deep Current water avatar" aria-label="Ripple, your water avatar">
+        <canvas id="rippleCanvas" width="152" height="152" aria-hidden="true"></canvas>
         <svg viewBox="0 0 100 100" aria-hidden="true">
           <defs>
             <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
