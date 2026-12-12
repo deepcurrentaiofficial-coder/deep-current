@@ -506,7 +506,26 @@ async function playRealistic(text, onend, cute) {
 }
 function setVoiceStatus(msg) { const el = document.getElementById('voiceStatus'); if (el) el.textContent = msg; }
 let speakToken = 0;
+// Strip everything that is not the words themselves before Ripple speaks:
+// markdown, links, URLs, code fences, dashes, emoji and stray symbols.
+// The speech engine used to read those out loud ("dash", "asterisk"…).
+function cleanForSpeech(text) {
+  let t = String(text || '');
+  t = t.replace(/```[a-z]*\n?/gi, ' ');
+  t = t.replace(/`+/g, ' ');
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  t = t.replace(/!\[([^\]]*)\]/g, '$1');
+  t = t.replace(/https?:\/\/\S+/g, ' ');
+  t = t.replace(/[*_~#>|]+/g, ' ');
+  t = t.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, ' ');
+  t = t.replace(/[\u2014\u2013-]+/g, ' ');
+  t = t.replace(/[^A-Za-z0-9\s.,?!:;'"()%$]/g, ' ');
+  return t.replace(/\s+/g, ' ').trim();
+}
+
 function speakText(text, onend) {
+  text = cleanForSpeech(text);
+  if (!text) { if (onend) onend(); return; }
   stopRealistic();
   try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
   // The avatar visibly talks while it speaks: 'speaking' drives the talking
