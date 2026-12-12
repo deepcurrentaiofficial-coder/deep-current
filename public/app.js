@@ -182,9 +182,11 @@ async function renderIntegrations(v) {
     const gd = $('#gData');
     gd.innerHTML = '<div class="panel"><h3>Your Google data</h3><div class="row"><button class="ghost" id="gmailBtn">Gmail — latest 10</button><button class="ghost" id="calBtn">Calendar — next 7 days</button><button class="ghost" id="driveBtn">Drive files</button></div><pre id="gOut" style="white-space:pre-wrap"></pre></div>';
     const show = (x) => { $('#gOut').textContent = JSON.stringify(x, null, 2); };
-    $('#gmailBtn').onclick = async () => show(await api('/api/google/gmail'));
-    $('#calBtn').onclick = async () => show(await api('/api/google/calendar'));
-    $('#driveBtn').onclick = async () => show(await api('/api/google/drive'));
+    const showErr = (e) => { $('#gOut').textContent = 'Could not load that: ' + (e && e.message ? e.message : e); };
+    const load = async (path) => { $('#gOut').textContent = 'Loading…'; try { show(await api(path)); } catch (e) { showErr(e); } };
+    $('#gmailBtn').onclick = async () => load('/api/google/gmail');
+    $('#calBtn').onclick = async () => load('/api/google/calendar');
+    $('#driveBtn').onclick = async () => load('/api/google/drive');
   }
 }
 function renderUpgrade(v) {

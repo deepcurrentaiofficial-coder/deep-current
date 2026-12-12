@@ -700,7 +700,7 @@ const server = http.createServer(async (req, res) => {
       if (method === 'GET' && p === '/api/google/gmail') {
         const { status, body } = await googleApi(user.id, 'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10');
         if (status === 401) return sendJSON(res, 200, { connected: false, messages: [] });
-        if (status !== 200) return sendJSON(res, 502, { error: 'Could not read Gmail right now.' });
+        if (status !== 200) { console.error('gmail read failed', status, JSON.stringify(body)?.slice(0, 500)); return sendJSON(res, 502, { error: 'Could not read Gmail right now (Google returned ' + status + ').' }); }
         const list = (body.messages || []).slice(0, 10);
         const out = [];
         for (const m of list) {
