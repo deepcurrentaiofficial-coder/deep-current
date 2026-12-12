@@ -139,14 +139,14 @@ async function send(retryText, retried) {
   return full;
 }
 // ---------- Voice call (like Muse: talk, Ripple answers out loud, keep going) ----------
-let callMode = false, callRecog = null, callMuted = false, callBusy = false;
+let callMode = false, callRecog = null, callMuted = false, callBusy = false, callEmptyTurns = 0;
 function setCallStatus(t) { const el = $('#callStatus'); if (el) el.textContent = t; }
 function setCallTranscript(t) { const el = $('#callTranscript'); if (el) el.textContent = t; }
 function speakCallReply(text) {
   if (!text) return;
   const panel = $('#callPanel'); if (panel) panel.dataset.speaking = '1';
   setCallStatus('Ripple is speaking…'); setRipple('happy');
-  speakText(text, () => { if (panel) panel.dataset.speaking = '0'; if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startListening(); } else setRipple('idle'); });
+  speakText(text, () => { if (panel) panel.dataset.speaking = '0'; if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startCallListening(); } else setRipple('idle'); });
 }
 function startListening() {
   if (!callMode || callMuted || callBusy) return;
@@ -156,6 +156,7 @@ function startListening() {
   const rec = new SR(); callRecog = rec;
   rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = false;
   rec.onresult = async (e) => {
+    callEmptyTurns = 0;
     let interim = '', final = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
       if (e.results[i].isFinal) final += e.results[i][0].transcript;
@@ -169,9 +170,85 @@ function startListening() {
       callBusy = false;
     }
   };
-  rec.onerror = () => { if (callMode && !callBusy) setTimeout(startListening, 800); };
-  rec.onend = () => { if (callMode && !callBusy && !('speechSynthesis' in window && speechSynthesis.speaking)) setTimeout(startListening, 400); };
+  rec.onerror = (e) => {
+    const err = (e && e.error) || '';
+    if (!callMode || callBusy) return;
+    if (err === 'not-allowed' || err === 'service-not-allowed' || err === 'audio-capture' || err === 'network') {
+      setCallStatus('Built-in listening failed here — switching to recording…');
+      setTimeout(() => { if (callMode) startCallRecorder(); }, 500);
+      return;
+    }
+    // 'no-speech' is normal silence — just listen again.
+    setTimeout(startListening, 800);
+  };
+  rec.onend = () => {
+    if (!callMode || callBusy) return;
+    if ('speechSynthesis' in window && speechSynthesis.speaking) return;
+    callEmptyTurns++;
+    // Built-in listening kept ending with nothing heard — it is not picking
+    // up the mic in this browser. Switch to the recording path instead.
+    if (callEmptyTurns >= 3) { callEmptyTurns = 0; setCallStatus('Built-in listening is not hearing you — switching to recording…'); setTimeout(() => { if (callMode) startCallRecorder(); }, 500); return; }
+    setTimeout(startListening, 400);
+  };
   try { rec.start(); setCallStatus('Listening… speak now'); setRipple('listening'); } catch {}
+}
+// Call listening via recording + Whisper, for browsers whose built-in speech
+// recognition fails or does not exist (in-app browsers, WebViews).
+let callRecorder = null, callChunks = [];
+async function startCallRecorder() {
+  if (!callMode || callMuted || callBusy) return;
+  setCallStatus('Listening… speak now'); setRipple('listening'); setCallTranscript('');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { setCallStatus('Microphone is blocked — allow mic access, or open Deep Current in Chrome on Android.'); setRipple('idle'); return; }
+  const rec = new MediaRecorder(stream); callRecorder = rec; callChunks = [];
+  rec.ondataavailable = (e) => { if (e.data.size) callChunks.push(e.data); };
+  let ctx = null, iv = null;
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    let heard = false, silentMs = 0, elapsed = 0;
+    iv = setInterval(() => {
+      if (!callMode || !callRecorder) { clearInterval(iv); return; }
+      an.getByteTimeDomainData(buf);
+      let sum = 0; for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+      const rms = Math.sqrt(sum / buf.length);
+      elapsed += 100;
+      if (rms > 0.02) { heard = true; silentMs = 0; setCallTranscript('Hearing you…'); }
+      else silentMs += 100;
+      if ((heard && silentMs > 1200) || elapsed > 9000) { clearInterval(iv); try { rec.stop(); } catch {} }
+    }, 100);
+  } catch {}
+  rec.onstop = async () => {
+    if (iv) clearInterval(iv);
+    try { stream.getTracks().forEach(t => t.stop()); } catch {}
+    try { if (ctx) ctx.close(); } catch {}
+    callRecorder = null;
+    if (!callMode) return;
+    if (!callChunks.length) { setTimeout(startCallListening, 500); return; }
+    setCallStatus('Heard you — turning it into words…');
+    try {
+      const blob = new Blob(callChunks, { type: rec.mimeType || 'audio/webm' });
+      const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+      const out = await api('/api/transcribe', { method: 'POST', body: JSON.stringify({ audio: b64 }) });
+      const text = (out.text || '').trim();
+      if (text) {
+        callBusy = true; setCallTranscript('You: ' + text); setCallStatus('Ripple is thinking…'); setRipple('thinking');
+        $('#input').value = text;
+        await send();
+        callBusy = false;
+      } else { setCallStatus('Did not catch that — listening again…'); }
+    } catch { setCallStatus('Could not hear that — listening again…'); }
+    if (callMode && !callBusy) setTimeout(startCallListening, 600);
+  };
+  try { rec.start(); } catch { setCallStatus('Recording did not start — try Chrome on Android.'); }
+}
+function startCallListening() {
+  if (!callMode || callMuted || callBusy) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR) startListening(); else startCallRecorder();
 }
 function startCall() {
   callMode = true; callBusy = false; callMuted = false;
@@ -185,6 +262,8 @@ function endCall() {
   try { const cb = $('#callBtn'); if (cb) cb.textContent = '🎙️ Call'; } catch {}
   try { if (callRecog) callRecog.stop(); } catch {}
   try { callRecog = null; } catch {}
+  try { if (callRecorder) callRecorder.stop(); } catch {}
+  try { callRecorder = null; } catch {}
   try { stopRealistic(); } catch {}
   try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
   try { setRipple('idle'); setCallStatus('Voice call — tap Start to talk'); } catch {}
@@ -636,8 +715,8 @@ $('#dictateBtn').onclick = () => {
   try { rec.start(); } catch { stopDictation(); }
 };
 $('#callBtn').onclick = () => { if (callMode) endCall(); else startCall(); };
-$('#callStart').onclick = () => { if (!callMode) startCall(); callMuted = false; $('#callMute').textContent = 'Mute mic'; startListening(); };
-$('#callMute').onclick = () => { callMuted = !callMuted; $('#callMute').textContent = callMuted ? 'Unmute mic' : 'Mute mic'; if (!callMuted && callMode) startListening(); else if (callRecog) { try { callRecog.stop(); } catch {} } };
+$('#callStart').onclick = () => { if (!callMode) startCall(); callMuted = false; $('#callMute').textContent = 'Mute mic'; startCallListening(); };
+$('#callMute').onclick = () => { callMuted = !callMuted; $('#callMute').textContent = callMuted ? 'Unmute mic' : 'Mute mic'; if (!callMuted && callMode) startCallListening(); else if (callRecog) { try { callRecog.stop(); } catch {} } };
 $('#callEnd').onclick = endCall;
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
 $('#input').addEventListener('input', () => { if ($('#input').value.trim()) setRipple('listening'); });
