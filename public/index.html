@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Current — AI Chat</title>
+<meta name="description" content="Deep Current: AI chat with five honest models, memory, goals and Google integrations. Free 15 messages a day. Premium $4.99/month.">
+<meta name="theme-color" content="#06283f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/assets/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1>Deep <span>Current</span></h1>
+    <button id="newChat">+ New chat</button>
+    <div id="convList"></div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <button class="ghost" data-nav="chat">Chat</button>
+      <button class="ghost" data-nav="goals">Goals &amp; follow-ups</button>
+      <button class="ghost" data-nav="memory">Memory</button>
+      <button class="ghost" data-nav="integrations">Integrations</button>
+      <button class="ghost" data-nav="upgrade">Upgrade / Premium</button>
+      <button class="ghost" data-nav="account">Account</button>
+    </div>
+    <div class="muted" id="usageLine"></div>
+  </aside>
+  <main>
+    <header class="top">
+      <img src="/assets/ripple-3d.webp" alt="Ripple — Deep Current water avatar">
+      <div class="sub">Five AI models. One $4.99 subscription.</div>
+    </header>
+    <section id="view-chat">
+      <div id="followups"></div>
+      <div id="messages"></div>
+      <div class="controls">
+        <select id="model" aria-label="Model">
+          <option value="auto">Current Auto</option>
+          <option value="fast">Fast GPT-OSS 20B</option>
+          <option value="deep">Deep</option>
+          <option value="write">Write Mistral Nemo</option>
+          <option value="gemma">Gemma 4 31B</option>
+        </select>
+        <select id="persona" aria-label="Persona">
+          <option value="default">Default</option>
+          <option value="friendly">Friendly</option>
+          <option value="professional">Professional</option>
+          <option value="code">Code Helper</option>
+          <option value="creative">Creative Writer</option>
+          <option value="study">Study Buddy</option>
+        </select>
+        <label><input type="checkbox" id="research" style="width:auto"> Web research</label>
+        <span class="muted" id="platformNote"></span>
+      </div>
+      <div id="composer">
+        <input id="input" placeholder="Message Deep Current…" autocomplete="off">
+        <button id="send">Send</button>
+      </div>
+    </section>
+    <section id="view"></section>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

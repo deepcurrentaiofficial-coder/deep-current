@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: deep-current
+    env: node
+    plan: free
+    buildCommand: "echo 'no build step'"
+    startCommand: node server.js
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: PORT
+        value: "10000"
+      - key: PUBLIC_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        value: 813739802156-p82jq06923vt7dcpf4jra7euh9nuccp7.apps.googleusercontent.com
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_OAUTH_REDIRECT_URI
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+    disk:
+      name: deep-current-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1

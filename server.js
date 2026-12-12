@@ -1,0 +1,866 @@
+// Deep Current — standalone web app (fresh implementation, no dependencies)
+// Node 24, built-in http + node:sqlite only. No API keys in code.
+// Env (never committed): GROQ_API_KEY, GOOGLE_OAUTH_CLIENT_ID,
+// GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REDIRECT_URI,
+// TOKEN_ENCRYPTION_KEY, PORT, PUBLIC_URL, DATABASE_URL (reserved; SQLite default).
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+// ---------- binary assets (text-only repo workaround) ----------
+// GitHub's snapshot push accepts UTF-8 text only, so the three binary
+// assets (icons + Ripple art) are stored as base64 in assets-b64.js and
+// decoded to public/assets/ on startup if the real files are missing.
+// If real files were uploaded via the GitHub web UI, they take precedence.
+try {
+  const ASSETS_DIR = path.join(__dirname, 'public', 'assets');
+  const missing = ['icon-192.png', 'icon-512.png', 'ripple-3d.webp'].filter(f => !fs.existsSync(path.join(ASSETS_DIR, f)));
+  if (missing.length) {
+    const b64 = require('./assets-b64.js');
+    fs.mkdirSync(ASSETS_DIR, { recursive: true });
+    for (const f of missing) if (b64[f]) fs.writeFileSync(path.join(ASSETS_DIR, f), Buffer.from(b64[f], 'base64'));
+  }
+} catch (e) { console.error('asset decode skipped:', e.message); }
+
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const OWNER_EMAIL = 'donaldjenkins880@gmail.com';
+const DB_PATH = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('sqlite:')
+  ? process.env.DATABASE_URL.slice('sqlite:'.length)
+  : path.join(__dirname, 'data', 'deep-current.db');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY, google_sub TEXT UNIQUE, email TEXT, name TEXT, picture TEXT,
+  premium INTEGER NOT NULL DEFAULT 0, is_owner INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT 'New chat', created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, model TEXT, sources TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fact TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS goals (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'goal', title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', due_date TEXT, notes TEXT DEFAULT '', facts TEXT DEFAULT '{}', advocate_draft TEXT, background_report TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, message_id TEXT, reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS oauth_states (state TEXT PRIMARY KEY, provider TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tokens (user_id TEXT NOT NULL, provider TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT, expires_at INTEGER, scopes TEXT, PRIMARY KEY (user_id, provider));
+CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS usage (user_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day));
+CREATE TABLE IF NOT EXISTS deletion_requests (id TEXT PRIMARY KEY, email TEXT NOT NULL, reason TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+`);
+
+// Seed: legacy owner Premium ON (Don's real $4.99 test passed Dec 12, 2026;
+// Premium was on in the previous app). Stored as a setting, applied when the
+// owner signs in with Google — no fake users, conversations or payments seeded.
+const seed = db.prepare("SELECT value FROM settings WHERE key='legacy_owner_premium'");
+if (!seed.get()) db.prepare("INSERT INTO settings(key,value) VALUES('legacy_owner_premium','true')").run();
+if (!db.prepare("SELECT value FROM settings WHERE key='owner_email'").get())
+  db.prepare("INSERT INTO settings(key,value) VALUES('owner_email',?)").run(OWNER_EMAIL);
+
+const uid = () => crypto.randomUUID();
+const nowISO = () => new Date().toISOString();
+const nyDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+
+// ---------- settings helpers ----------
+const getSetting = (k) => { const r = db.prepare('SELECT value FROM settings WHERE key=?').get(k); return r ? r.value : null; };
+const setSetting = (k, v) => db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(k, String(v));
+
+// ---------- encryption (AES-256-GCM) ----------
+function encKeyBytes() {
+  const fromEnv = process.env.TOKEN_ENCRYPTION_KEY;
+  const fromDb = getSetting('token_encryption_key');
+  const raw = fromEnv || fromDb || null;
+  if (!raw) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, 'hex');
+  try { const b = Buffer.from(raw, 'base64'); if (b.length === 32) return b; } catch {}
+  return crypto.createHash('sha256').update(raw).digest();
+}
+function encryptText(plain) {
+  const key = encKeyBytes();
+  if (!key) return 'plain:' + Buffer.from(plain, 'utf8').toString('base64');
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return 'gcm:' + iv.toString('base64') + ':' + c.getAuthTag().toString('base64') + ':' + ct.toString('base64');
+}
+function decryptText(stored) {
+  if (!stored) return null;
+  if (stored.startsWith('plain:')) return Buffer.from(stored.slice(6), 'base64').toString('utf8');
+  if (!stored.startsWith('gcm:')) return null;
+  const key = encKeyBytes(); if (!key) return null;
+  const [, ivB, tagB, ctB] = stored.split(':');
+  const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB, 'base64'));
+  d.setAuthTag(Buffer.from(tagB, 'base64'));
+  return Buffer.concat([d.update(Buffer.from(ctB, 'base64')), d.final()]).toString('utf8');
+}
+
+// ---------- config (env first, owner-saved settings second) ----------
+function cfg(key, settingKey) {
+  return process.env[key] || getSetting(settingKey || key.toLowerCase()) || null;
+}
+function googleClientId() { return cfg('GOOGLE_OAUTH_CLIENT_ID', 'google_client_id'); }
+function googleClientSecret() { const v = getSetting('google_client_secret_enc'); return v ? decryptText(v) : (process.env.GOOGLE_OAUTH_CLIENT_SECRET || null); }
+function googleRedirectUri() { return cfg('GOOGLE_OAUTH_REDIRECT_URI', 'google_redirect_uri') || (PUBLIC_URL + '/'); }
+function googleScopes() { return ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/calendar.readonly', 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/drive.readonly']; }
+
+// ---------- users / sessions ----------
+function getOrCreateUser(req, res) {
+  const cookies = parseCookies(req);
+  let sid = cookies.dc_session;
+  let user = null;
+  if (sid) {
+    const s = db.prepare('SELECT user_id FROM sessions WHERE id=?').get(sid);
+    if (s) user = db.prepare('SELECT * FROM users WHERE id=?').get(s.user_id);
+  }
+  if (!user) {
+    const id = uid();
+    db.prepare('INSERT INTO users(id) VALUES(?)').run(id);
+    sid = crypto.randomBytes(32).toString('hex');
+    db.prepare('INSERT INTO sessions(id,user_id) VALUES(?,?)').run(sid, id);
+    user = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+    setCookie(res, sid);
+  }
+  return user;
+}
+function parseCookies(req) {
+  const out = {};
+  (req.headers.cookie || '').split(';').forEach(p => { const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); });
+  return out;
+}
+function setCookie(res, sid) {
+  res.setHeader('Set-Cookie', `dc_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000`);
+}
+function isOwner(user) { return !!user && Boolean(user.is_owner === 1 || (user.email && user.email.toLowerCase() === OWNER_EMAIL)); }
+
+// ---------- models & personas (honest names only) ----------
+const MODELS = {
+  'auto':   { label: 'Current Auto', groq: ['gpt-oss-120b', 'gpt-oss-20b'] },
+  'fast':   { label: 'Fast GPT-OSS 20B', groq: ['gpt-oss-20b'] },
+  'deep':   { label: 'Deep', groq: ['gpt-oss-120b', 'gpt-oss-20b'] },
+  'write':  { label: 'Write Mistral Nemo', groq: ['gpt-oss-120b', 'gpt-oss-20b'] },
+  'gemma':  { label: 'Gemma 4 31B', groq: ['gpt-oss-20b', 'gpt-oss-120b'] },
+};
+const PERSONAS = {
+  'default': 'You are Deep Current, a helpful AI assistant. Be clear, honest and concise. Never claim to be GPT-5, Claude, Gemini, or Muse Spark. If you do not know something, say so.',
+  'friendly': 'You are Deep Current, a warm and friendly AI assistant. Be encouraging, conversational and upbeat, while staying honest. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
+  'professional': 'You are Deep Current, a professional AI assistant. Be formal, precise and businesslike. Give structured answers. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
+  'code': 'You are Deep Current, a coding helper. Give correct, runnable code with brief explanations. Point out likely errors. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
+  'creative': 'You are Deep Current, a creative writing partner. Be imaginative and vivid, help with stories, scripts and ideas. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
+  'study': 'You are Deep Current, a study buddy. Explain things simply, quiz the user, break topics into steps, and encourage practice. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
+};
+const FREE_PER_DAY = 15;
+const FAIL_TEXT = 'Sorry, try again in a moment.';
+
+// ---------- http helpers ----------
+function sendJSON(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', c => { data += c; if (data.length > 2_000_000) req.destroy(); });
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } });
+    req.on('error', reject);
+  });
+}
+async function fetchTimeout(url, opts = {}, ms = 60000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ctl.signal }); }
+  finally { clearTimeout(t); }
+}
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// ---------- web research (DuckDuckGo Lite, no key) ----------
+const NEEDS_RESEARCH = /\b(link|price|cost|how much|listing|current|latest|news|buy|for sale|hours|open now|weather|score|stock|where (can|to)|cheapest|near me)\b/i;
+async function webSearch(q) {
+  try {
+    const r = await fetchTimeout('https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(q), { headers: { 'User-Agent': UA, 'Accept': 'text/html' } }, 15000);
+    if (!r.ok) throw new Error('ddg ' + r.status);
+    const html = await r.text();
+    const out = [];
+    const re = /<a[^>]+href=(["'])([^"']+)\1[^>]*class=(["'])result-link\3[^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(html)) && out.length < 5) {
+      let url = m[2].replace(/&amp;/g, '&');
+      // DDG lite wraps results in //duckduckgo.com/l/?uddg=<encoded real URL>
+      const ud = url.match(/[?&]uddg=([^&]+)/);
+      if (ud) { try { url = decodeURIComponent(ud[1]); } catch {} }
+      if (url.startsWith('//')) url = 'https:' + url;
+      const title = m[4].replace(/<[^>]+>/g, '').trim();
+      // Skip sponsored/ad links and DDG housekeeping links.
+      if (/aclick|msclkid|duckduckgo\.com\/l\//i.test(url)) continue;
+      if (/^more info$/i.test(title)) continue;
+      if (url.length > 500) continue;
+      if (url.startsWith('http') && title) out.push({ title, url });
+    }
+    if (!out.length) {
+      const r2 = await fetchTimeout('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), { headers: { 'User-Agent': UA, 'Accept': 'text/html' } }, 15000);
+      if (r2.ok) {
+        const h2 = await r2.text();
+        const re2 = /<a[^>]+class=(["'])result__a\1[^>]*href=(["'])([^"']+)\2[^>]*>([\s\S]*?)<\/a>/gi;
+        let m2;
+        while ((m2 = re2.exec(h2)) && out.length < 5) {
+          const u = m2[3].replace(/&amp;/g, '&');
+          const t = m2[4].replace(/<[^>]+>/g, '').trim();
+          if (u.startsWith('http') && t) out.push({ title: t, url: u });
+        }
+      }
+    }
+    return out;
+  } catch { return []; }
+}
+
+// ---------- AI backends ----------
+async function groqStream(model, messages, onToken) {
+  const key = process.env.GROQ_API_KEY;
+  if (!key) return false;
+  const r = await fetchTimeout('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', 'User-Agent': UA, 'Accept': 'application/json' },
+    body: JSON.stringify({ model, messages, stream: true, temperature: 0.7 }),
+  }, 90000);
+  if (!r.ok || !r.body) return false;
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', got = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n'); buf = parts.pop();
+      for (const line of parts) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const data = t.slice(5).trim();
+        if (data === '[DONE]') continue;
+        try {
+          const j = JSON.parse(data);
+          const tok = j.choices?.[0]?.delta?.content || '';
+          if (tok) { got = true; onToken(tok); }
+        } catch {}
+      }
+    }
+  } catch { return got; }
+  return got;
+}
+async function pollinationsReply(messages) {
+  const r = await fetchTimeout('https://text.pollinations.ai/openai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': UA, 'Accept': 'application/json' },
+    body: JSON.stringify({ model: 'openai', messages, temperature: 0.7 }),
+  }, 90000);
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => null);
+  const text = j?.choices?.[0]?.message?.content;
+  return typeof text === 'string' && text.trim() ? text : null;
+}
+async function pollinationsGet(prompt) {
+  const r = await fetchTimeout('https://text.pollinations.ai/' + encodeURIComponent(prompt), { headers: { 'User-Agent': UA, 'Accept': 'text/plain' } }, 90000);
+  if (!r.ok) return null;
+  const t = await r.text();
+  return t && t.trim() ? t : null;
+}
+
+// ---------- Google token helpers ----------
+function getToken(userId, provider) {
+  const row = db.prepare('SELECT * FROM tokens WHERE user_id=? AND provider=?').get(userId, provider);
+  if (!row) return null;
+  return { access: decryptText(row.access_token), refresh: row.refresh_token ? decryptText(row.refresh_token) : null, expires_at: row.expires_at, scopes: row.scopes };
+}
+async function googleAccess(userId) {
+  const t = getToken(userId, 'google');
+  if (!t) return null;
+  if (t.expires_at && Date.now() > t.expires_at - 60000 && t.refresh) {
+    try {
+      const r = await fetchTimeout('https://oauth2.googleapis.com/token', {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+        body: new URLSearchParams({ client_id: googleClientId(), client_secret: googleClientSecret(), refresh_token: t.refresh, grant_type: 'refresh_token' }).toString(),
+      }, 30000);
+      if (r.ok) {
+        const j = await r.json();
+        db.prepare('UPDATE tokens SET access_token=?, expires_at=? WHERE user_id=? AND provider=?')
+          .run(encryptText(j.access_token), Date.now() + (j.expires_in || 3600) * 1000, userId, 'google');
+        return j.access_token;
+      }
+    } catch {}
+  }
+  return t.access;
+}
+async function googleApi(userId, url) {
+  const token = await googleAccess(userId);
+  if (!token) return { status: 401, body: null };
+  let r = await fetchTimeout(url, { headers: { 'Authorization': 'Bearer ' + token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
+  if (r.status === 401) { // refresh once and retry
+    const t = getToken(userId, 'google');
+    if (t?.refresh) {
+      const rr = await fetchTimeout('https://oauth2.googleapis.com/token', {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+        body: new URLSearchParams({ client_id: googleClientId(), client_secret: googleClientSecret(), refresh_token: t.refresh, grant_type: 'refresh_token' }).toString(),
+      }, 30000);
+      if (rr.ok) {
+        const j = await rr.json();
+        db.prepare('UPDATE tokens SET access_token=?, expires_at=? WHERE user_id=? AND provider=?')
+          .run(encryptText(j.access_token), Date.now() + (j.expires_in || 3600) * 1000, userId, 'google');
+        r = await fetchTimeout(url, { headers: { 'Authorization': 'Bearer ' + j.access_token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
+      }
+    }
+  }
+  const body = await r.json().catch(() => null);
+  return { status: r.status, body };
+}
+function connectedProviders(userId) {
+  const rows = db.prepare('SELECT provider, scopes FROM tokens WHERE user_id=?').all(userId);
+  const map = {};
+  for (const r of rows) map[r.provider] = { connected: true, scopes: r.scopes || '' };
+  return {
+    google: map.google || { connected: false },
+    spotify: map.spotify || { connected: false },
+    facebook: map.facebook || { connected: false },
+    instagram: map.instagram || { connected: false },
+    messenger: map.facebook || { connected: false },
+    places: { connected: !!(cfg('GOOGLE_PLACES_API_KEY', 'places_api_key') || process.env.GOOGLE_PLACES_API_KEY) },
+    stripe: { connected: !!(getSetting('stripe_secret_enc') || process.env.STRIPE_SECRET_KEY) },
+    x: { connected: false, note: 'Not connected. X free-tier API access is not available, so Deep Current does not attempt X posting or reading.' },
+  };
+}
+
+// ---------- static ----------
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+function serveFile(res, file, code = 200) {
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+  res.writeHead(code, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  fs.createReadStream(file).pipe(res);
+}
+const ASSETLINKS = { relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.use_as_origin'], target: { namespace: 'android_app', package_name: 'com.deepcurrent.app', sha256_cert_fingerprints: ['REPLACE-WITH-PLAY-APP-SIGNING-SHA256'] } };
+
+// ---------- chat handler (SSE) ----------
+async function handleChat(req, res, user) {
+  const body = await readBody(req);
+  const text = String(body.message || '').trim();
+  const modelKey = MODELS[body.model] ? body.model : 'auto';
+  const personaKey = PERSONAS[body.persona] ? body.persona : 'default';
+  if (!text) return sendJSON(res, 400, { error: 'Empty message.' });
+  if (text.length > 8000) return sendJSON(res, 400, { error: 'Message too long.' });
+  const day = nyDay();
+  const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
+  const used = usage ? usage.count : 0;
+  if (!user.premium && used >= FREE_PER_DAY) {
+    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Upgrade to Premium for unlimited messages.` });
+  }
+  const convId = body.conversationId || uid();
+  let conv = db.prepare('SELECT * FROM conversations WHERE id=? AND user_id=?').get(convId, user.id);
+  if (!conv) {
+    const title = text.slice(0, 60) || 'New chat';
+    db.prepare('INSERT INTO conversations(id,user_id,title) VALUES(?,?,?)').run(convId, user.id, title);
+    conv = { id: convId };
+  }
+  const history = db.prepare('SELECT role, content FROM messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 20').all(convId);
+  const mems = db.prepare('SELECT fact FROM memories WHERE user_id=?').all(user.id).map(r => r.fact);
+  const wantResearch = body.research === true || NEEDS_RESEARCH.test(text);
+  let sources = [];
+  if (wantResearch) sources = await webSearch(text);
+  const sysParts = [PERSONAS[personaKey]];
+  if (mems.length) sysParts.push('Things to remember about this user:\n- ' + mems.join('\n- '));
+  if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
+  const messages = [{ role: 'system', content: sysParts.join('\n\n') },
+    ...history.map(m => ({ role: m.role, content: m.content })),
+    { role: 'user', content: text }];
+  db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(), convId, 'user', text, modelKey);
+  db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(nowISO(), convId);
+
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
+  const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+  let full = '', ok = false;
+  const model = MODELS[modelKey];
+  for (const g of model.groq) {
+    try {
+      ok = await groqStream(g, messages, tok => { full += tok; send('token', { token: tok }); });
+      if (ok && full.trim()) break;
+      full = ''; ok = false;
+    } catch { ok = false; full = ''; }
+  }
+  if (!ok || !full.trim()) {
+    full = '';
+    try {
+      const p = await pollinationsReply(messages);
+      if (p) { full = p; ok = true; send('token', { token: p }); }
+      else { const g = await pollinationsGet(text); if (g) { full = g; ok = true; send('token', { token: g }); } }
+    } catch { ok = false; }
+  }
+  if (!ok || !full.trim()) {
+    // Total failure: only the generic line, never technical details. Not counted.
+    send('token', { token: FAIL_TEXT });
+    send('done', { conversationId: convId, model: model.label, modelKey, sources, success: false, remaining: user.premium ? null : FREE_PER_DAY - used });
+    db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(), convId, 'assistant', FAIL_TEXT, modelKey);
+    return res.end();
+  }
+  db.prepare('INSERT INTO messages(id,conversation_id,role,content,model,sources) VALUES(?,?,?,?,?,?)')
+    .run(uid(), convId, 'assistant', full, modelKey, sources.length ? JSON.stringify(sources) : null);
+  db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(user.id, day);
+  const remaining = user.premium ? null : Math.max(0, FREE_PER_DAY - (used + 1));
+  send('done', { conversationId: convId, model: model.label, modelKey, sources, success: true, remaining });
+  res.end();
+}
+
+// ---------- Google OAuth completion (shared by /auth/google/callback and /api/auth/google/complete) ----------
+async function completeGoogleAuth(code, state) {
+  const row = db.prepare('SELECT * FROM oauth_states WHERE state=? AND provider=?').get(state, 'google');
+  if (!row) return { error: 'Invalid or expired sign-in request. Please try signing in again.' };
+  if (Date.now() - row.created_at > 10 * 60 * 1000) return { error: 'Sign-in request expired. Please try again.' };
+  db.prepare('DELETE FROM oauth_states WHERE state=?').run(state);
+  const clientId = googleClientId(), secret = googleClientSecret();
+  if (!clientId || !secret) return { error: 'Google sign-in is not set up yet. The owner needs to add the Google Client ID and secret in Account settings.' };
+  const tokRes = await fetchTimeout('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+    body: new URLSearchParams({ code, client_id: clientId, client_secret: secret, redirect_uri: googleRedirectUri(), grant_type: 'authorization_code' }).toString(),
+  }, 30000);
+  if (!tokRes.ok) return { error: 'Google sign-in failed. Please try again.' };
+  const tok = await tokRes.json();
+  const uiRes = await fetchTimeout('https://openidconnect.googleapis.com/v1/userinfo', { headers: { 'Authorization': 'Bearer ' + tok.access_token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
+  if (!uiRes.ok) return { error: 'Could not read your Google profile. Please try again.' };
+  const profile = await uiRes.json();
+  return { profile, tok };
+}
+function linkGoogleUser(user, profile, tok) {
+  const existing = db.prepare('SELECT * FROM users WHERE google_sub=?').get(profile.sub);
+  let target = existing;
+  if (existing && existing.id !== user.id) {
+    // Merge the anonymous session into the existing Google account.
+    db.prepare('UPDATE sessions SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE conversations SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE memories SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE goals SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE tokens SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('DELETE FROM users WHERE id=?').run(user.id);
+    target = existing;
+  } else if (!existing) {
+    target = user;
+  }
+  const owner = profile.email && profile.email.toLowerCase() === OWNER_EMAIL;
+  const premium = (owner && getSetting('legacy_owner_premium') === 'true') ? 1 : (target.premium || 0);
+  db.prepare('UPDATE users SET google_sub=?, email=?, name=?, picture=?, is_owner=?, premium=? WHERE id=?')
+    .run(profile.sub, profile.email || null, profile.name || null, profile.picture || null, owner ? 1 : 0, premium, target.id);
+  db.prepare("INSERT INTO tokens(user_id,provider,access_token,refresh_token,expires_at,scopes) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token, expires_at=excluded.expires_at, scopes=excluded.scopes")
+    .run(target.id, 'google', encryptText(tok.access_token), tok.refresh_token ? encryptText(tok.refresh_token) : null, Date.now() + (tok.expires_in || 3600) * 1000, googleScopes().join(' '));
+  const sid = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO sessions(id,user_id) VALUES(?,?)').run(sid, target.id);
+  return { user: db.prepare('SELECT * FROM users WHERE id=?').get(target.id), sid };
+}
+
+// ---------- main router ----------
+const server = http.createServer(async (req, res) => {
+  try {
+    const u = new URL(req.url, 'http://localhost');
+    const p = u.pathname;
+    const method = req.method;
+
+    // PWA / public pages
+    if (method === 'GET' && p === '/manifest.webmanifest') {
+      return sendJSON(res, 200, { name: 'Deep Current', short_name: 'Deep Current', description: 'AI chat with five honest models, memory, goals and Google integrations.', start_url: '/', display: 'standalone', background_color: '#06283f', theme_color: '#06283f', icons: [{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' }] });
+    }
+    if (method === 'GET' && p === '/sw.js') return serveFile(res, path.join(PUBLIC_DIR, 'sw.js'));
+    if (method === 'GET' && p === '/.well-known/assetlinks.json') return sendJSON(res, 200, [ASSETLINKS]);
+    if (method === 'GET' && (p === '/privacy' || p === '/terms' || p === '/delete-account')) {
+      const f = p === '/privacy' ? 'privacy.html' : p === '/terms' ? 'terms.html' : 'delete-account.html';
+      return serveFile(res, path.join(PUBLIC_DIR, f));
+    }
+    if (method === 'GET' && p === '/health') return sendJSON(res, 200, { ok: true });
+
+    // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
+    // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)
+    if (method === 'GET' && p === '/auth/google/callback') {
+      const user = getOrCreateUser(req, res);
+      const out = await completeGoogleAuth(u.searchParams.get('code'), u.searchParams.get('state'));
+      if (out.error) { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent(out.error) }); return res.end(); }
+      const linked = linkGoogleUser(user, out.profile, out.tok);
+      setCookie(res, linked.sid);
+      res.writeHead(302, { Location: '/?signed_in=1' }); return res.end();
+    }
+    if (method === 'GET' && (p === '/auth/spotify/callback' || p === '/auth/facebook/callback')) {
+      const provider = p.includes('spotify') ? 'spotify' : 'facebook';
+      const user = getOrCreateUser(req, res);
+      const code = u.searchParams.get('code'), state = u.searchParams.get('state');
+      const row = db.prepare('SELECT * FROM oauth_states WHERE state=? AND provider=?').get(state, provider);
+      if (!row) { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent('Invalid sign-in request.') }); return res.end(); }
+      db.prepare('DELETE FROM oauth_states WHERE state=?').run(state);
+      try {
+        let tok;
+        if (provider === 'spotify') {
+          const cid = cfg('SPOTIFY_CLIENT_ID', 'spotify_client_id'), sec = getSetting('spotify_client_secret_enc') ? decryptText(getSetting('spotify_client_secret_enc')) : process.env.SPOTIFY_CLIENT_SECRET;
+          const r = await fetchTimeout('https://accounts.spotify.com/api/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Authorization': 'Basic ' + Buffer.from(cid + ':' + sec).toString('base64'), 'User-Agent': UA }, body: new URLSearchParams({ code, redirect_uri: PUBLIC_URL + '/auth/spotify/callback', grant_type: 'authorization_code' }).toString() }, 30000);
+          if (!r.ok) throw new Error('token');
+          tok = await r.json();
+        } else {
+          const appId = cfg('FACEBOOK_APP_ID', 'facebook_app_id'), sec = getSetting('facebook_app_secret_enc') ? decryptText(getSetting('facebook_app_secret_enc')) : process.env.FACEBOOK_APP_SECRET;
+          const r = await fetchTimeout(`https://graph.facebook.com/v21.0/oauth/access_token?client_id=${encodeURIComponent(appId)}&redirect_uri=${encodeURIComponent(PUBLIC_URL + '/auth/facebook/callback')}&client_secret=${encodeURIComponent(sec)}&code=${encodeURIComponent(code)}`, { headers: { 'User-Agent': UA } }, 30000);
+          if (!r.ok) throw new Error('token');
+          tok = await r.json();
+        }
+        db.prepare("INSERT INTO tokens(user_id,provider,access_token,refresh_token,expires_at,scopes) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token, expires_at=excluded.expires_at")
+          .run(user.id, provider, encryptText(tok.access_token), tok.refresh_token ? encryptText(tok.refresh_token) : null, tok.expires_in ? Date.now() + tok.expires_in * 1000 : null, provider === 'spotify' ? 'user-read-email user-top-read' : 'email public_profile pages_read_engagement');
+      } catch { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent(provider + ' sign-in failed.') }); return res.end(); }
+      res.writeHead(302, { Location: '/?signed_in=1' }); return res.end();
+    }
+
+    // ---- API ----
+    if (p.startsWith('/api/')) {
+      const user = getOrCreateUser(req, res);
+      const seg = p.split('/').filter(Boolean); // ['api', ...]
+
+      if (method === 'GET' && p === '/api/account') {
+        const day = nyDay();
+        const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
+        return sendJSON(res, 200, { id: user.id, email: user.email, name: user.name, picture: user.picture, premium: !!user.premium, isOwner: isOwner(user), googleLinked: !!user.google_sub, usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, integrations: connectedProviders(user.id) });
+      }
+      if (method === 'POST' && p === '/api/chat') return handleChat(req, res, user);
+      if (method === 'GET' && p === '/api/conversations') {
+        const rows = db.prepare('SELECT id,title,created_at,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC').all(user.id);
+        return sendJSON(res, 200, { conversations: rows });
+      }
+      if (method === 'POST' && p === '/api/conversations') {
+        const b = await readBody(req);
+        const id = uid();
+        db.prepare('INSERT INTO conversations(id,user_id,title) VALUES(?,?,?)').run(id, user.id, String(b.title || 'New chat').slice(0, 120));
+        return sendJSON(res, 200, { id });
+      }
+      if (method === 'GET' && seg[1] === 'conversations' && seg[3] === 'messages') {
+        const rows = db.prepare('SELECT id,role,content,model,sources,created_at FROM messages WHERE conversation_id=? AND conversation_id IN (SELECT id FROM conversations WHERE user_id=?) ORDER BY created_at ASC').all(seg[2], user.id);
+        return sendJSON(res, 200, { messages: rows.map(r => ({ ...r, sources: r.sources ? JSON.parse(r.sources) : [] })) });
+      }
+      if (method === 'DELETE' && seg[1] === 'conversations' && seg[2]) {
+        db.prepare('DELETE FROM messages WHERE conversation_id=?').run(seg[2]);
+        db.prepare('DELETE FROM conversations WHERE id=? AND user_id=?').run(seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (method === 'GET' && p === '/api/memory') {
+        return sendJSON(res, 200, { memories: db.prepare('SELECT id,fact,created_at FROM memories WHERE user_id=? ORDER BY created_at ASC').all(user.id) });
+      }
+      if (method === 'POST' && p === '/api/memory') {
+        const b = await readBody(req);
+        const fact = String(b.fact || '').trim();
+        if (!fact) return sendJSON(res, 400, { error: 'Empty memory.' });
+        const id = uid();
+        db.prepare('INSERT INTO memories(id,user_id,fact) VALUES(?,?,?)').run(id, user.id, fact.slice(0, 1000));
+        return sendJSON(res, 200, { id });
+      }
+      if (method === 'DELETE' && seg[1] === 'memory' && seg[2]) {
+        db.prepare('DELETE FROM memories WHERE id=? AND user_id=?').run(seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (method === 'GET' && p === '/api/goals') {
+        const rows = db.prepare('SELECT * FROM goals WHERE user_id=? ORDER BY created_at DESC').all(user.id);
+        return sendJSON(res, 200, { goals: rows.map(r => ({ ...r, facts: JSON.parse(r.facts || '{}') })) });
+      }
+      if (method === 'POST' && p === '/api/goals') {
+        const b = await readBody(req);
+        const id = uid();
+        db.prepare('INSERT INTO goals(id,user_id,type,title,status,due_date,notes,facts) VALUES(?,?,?,?,?,?,?,?)')
+          .run(id, user.id, String(b.type || 'goal'), String(b.title || 'Untitled').slice(0, 200), String(b.status || 'active'), b.due_date || null, String(b.notes || ''), JSON.stringify(b.facts || {}));
+        return sendJSON(res, 200, { id });
+      }
+      if ((method === 'PATCH' || method === 'PUT') && seg[1] === 'goals' && seg[2] && !seg[3]) {
+        const b = await readBody(req);
+        const cur = db.prepare('SELECT * FROM goals WHERE id=? AND user_id=?').get(seg[2], user.id);
+        if (!cur) return sendJSON(res, 404, { error: 'Not found.' });
+        db.prepare('UPDATE goals SET type=?,title=?,status=?,due_date=?,notes=?,facts=?,updated_at=? WHERE id=?')
+          .run(b.type || cur.type, b.title ?? cur.title, b.status || cur.status, b.due_date !== undefined ? b.due_date : cur.due_date, b.notes ?? cur.notes, JSON.stringify(b.facts ?? JSON.parse(cur.facts || '{}')), nowISO(), seg[2]);
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (method === 'DELETE' && seg[1] === 'goals' && seg[2]) {
+        db.prepare('DELETE FROM goals WHERE id=? AND user_id=?').run(seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (method === 'GET' && p === '/api/goals/followups') {
+        const rows = db.prepare('SELECT * FROM goals WHERE user_id=?').all(user.id);
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const cards = [];
+        for (const g of rows) {
+          if (g.status === 'done') continue;
+          const created = new Date(g.created_at);
+          const due = g.due_date ? new Date(g.due_date + 'T00:00:00') : null;
+          if (due && due < today) cards.push({ goalId: g.id, kind: 'overdue', text: `"${g.title}" is overdue (was due ${g.due_date}).` });
+          else if (g.type === 'bill' && due && (due - today) / 86400000 <= 3) cards.push({ goalId: g.id, kind: 'bill-due', text: `Bill "${g.title}" is due ${g.due_date} — within 3 days.` });
+          if (g.type === 'job' && (today - created) / 86400000 >= 3) cards.push({ goalId: g.id, kind: 'application-waiting', text: `Application "${g.title}" has been waiting ${Math.floor((today - created) / 86400000)} days — follow up?` });
+        }
+        return sendJSON(res, 200, { cards });
+      }
+      if (method === 'POST' && seg[1] === 'goals' && seg[2] && seg[3] === 'advocate') {
+        const b = await readBody(req);
+        const g = db.prepare('SELECT * FROM goals WHERE id=? AND user_id=?').get(seg[2], user.id);
+        if (!g) return sendJSON(res, 404, { error: 'Not found.' });
+        const facts = JSON.parse(g.facts || '{}');
+        const kind = String(b.kind || 'complaint');
+        const missing = [];
+        for (const k of ['company', 'amount', 'date', 'reference']) if (!facts[k]) missing.push(k);
+        const draft = [
+          `DRAFT ${kind.toUpperCase()} — NOT SENT. Review and approve before anything is sent.`,
+          '',
+          `To: ${facts.company || '[MISSING: company]'}`,
+          `Re: ${g.title}`,
+          `Date of issue: ${facts.date || '[MISSING: date]'}`,
+          `Reference / account: ${facts.reference || '[MISSING: reference]'}`,
+          `Amount involved: ${facts.amount || '[MISSING: amount]'}`,
+          '',
+          `I am writing about "${g.title}". ${g.notes || ''}`,
+          'Facts I am relying on (only what I have saved):',
+          ...Object.entries(facts).map(([k, v]) => `- ${k}: ${v}`),
+          ...(missing.length ? ['', `Missing facts to fill in before sending: ${missing.join(', ')}.`] : []),
+          '',
+          'I am asking for a fair resolution. Please reply in writing.',
+          '',
+          '[Your name]',
+        ].join('\n');
+        db.prepare('UPDATE goals SET advocate_draft=?, updated_at=? WHERE id=?').run(draft, nowISO(), seg[2]);
+        return sendJSON(res, 200, { draft });
+      }
+      if (method === 'POST' && seg[1] === 'goals' && seg[2] && seg[3] === 'run-background') {
+        const g = db.prepare('SELECT * FROM goals WHERE id=? AND user_id=?').get(seg[2], user.id);
+        if (!g) return sendJSON(res, 404, { error: 'Not found.' });
+        const results = await webSearch(g.title + ' ' + (g.notes || ''));
+        const report = [
+          `Background research for "${g.title}" — ${new Date().toISOString().slice(0, 10)}`,
+          '',
+          results.length ? 'Done: found these sources:' : "Didn't: no web sources found for this goal.",
+          ...results.map(s => `- ${s.title}: ${s.url}`),
+          '',
+          'Next: ' + (results.length ? 'Review the sources above and update the goal status, or ask in chat to draft a follow-up.' : 'Add more detail to the goal (company, dates, reference) and run it again.'),
+        ].join('\n');
+        db.prepare('UPDATE goals SET background_report=?, updated_at=? WHERE id=?').run(report, nowISO(), seg[2]);
+        return sendJSON(res, 200, { report });
+      }
+      if (method === 'POST' && p === '/api/report') {
+        const b = await readBody(req);
+        const id = uid();
+        db.prepare('INSERT INTO reports(id,user_id,message_id,reason) VALUES(?,?,?,?)').run(id, user.id, b.messageId || null, String(b.reason || 'Reported').slice(0, 500));
+        return sendJSON(res, 200, { ok: true, id, message: 'Thanks — your report was saved and will be reviewed.' });
+      }
+      if (method === 'GET' && p === '/api/auth/google/url') {
+        const clientId = googleClientId();
+        if (!clientId) return sendJSON(res, 400, { error: 'Google sign-in is not set up yet.' });
+        const state = crypto.randomBytes(24).toString('hex');
+        db.prepare('INSERT INTO oauth_states(state,provider,created_at) VALUES(?,?,?)').run(state, 'google', Date.now());
+        const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+          client_id: clientId, redirect_uri: googleRedirectUri(), response_type: 'code',
+          scope: googleScopes().join(' '), access_type: 'offline', prompt: 'consent', state,
+        }).toString();
+        return sendJSON(res, 200, { url });
+      }
+      if (method === 'POST' && p === '/api/auth/google/complete') {
+        const b = await readBody(req);
+        const out = await completeGoogleAuth(b.code, b.state);
+        if (out.error) return sendJSON(res, 400, { error: out.error });
+        const linked = linkGoogleUser(user, out.profile, out.tok);
+        setCookie(res, linked.sid);
+        return sendJSON(res, 200, { ok: true, email: out.profile.email, name: out.profile.name });
+      }
+      if (method === 'GET' && seg[1] === 'auth' && seg[3] === 'url' && (seg[2] === 'spotify' || seg[2] === 'facebook')) {
+        const provider = seg[2];
+        const state = crypto.randomBytes(24).toString('hex');
+        db.prepare('INSERT INTO oauth_states(state,provider,created_at) VALUES(?,?,?)').run(state, provider, Date.now());
+        let url;
+        if (provider === 'spotify') {
+          const cid = cfg('SPOTIFY_CLIENT_ID', 'spotify_client_id');
+          if (!cid) return sendJSON(res, 400, { error: 'Spotify is not set up yet — the owner needs to add the Spotify Client ID in Account settings.' });
+          url = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({ client_id: cid, response_type: 'code', redirect_uri: PUBLIC_URL + '/auth/spotify/callback', scope: 'user-read-email user-top-read', state }).toString();
+        } else {
+          const appId = cfg('FACEBOOK_APP_ID', 'facebook_app_id');
+          if (!appId) return sendJSON(res, 400, { error: 'Facebook is not set up yet — the owner needs to add the Facebook App ID in Account settings.' });
+          url = 'https://facebook.com/v21.0/dialog/oauth?' + new URLSearchParams({ client_id: appId, redirect_uri: PUBLIC_URL + '/auth/facebook/callback', scope: 'email,public_profile,pages_read_engagement', state }).toString();
+        }
+        return sendJSON(res, 200, { url });
+      }
+      if (method === 'GET' && p === '/api/integrations') return sendJSON(res, 200, { integrations: connectedProviders(user.id) });
+      if (method === 'GET' && p === '/api/google/gmail') {
+        const { status, body } = await googleApi(user.id, 'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10');
+        if (status === 401) return sendJSON(res, 200, { connected: false, messages: [] });
+        if (status !== 200) return sendJSON(res, 502, { error: 'Could not read Gmail right now.' });
+        const list = (body.messages || []).slice(0, 10);
+        const out = [];
+        for (const m of list) {
+          const { body: full } = await googleApi(user.id, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`);
+          const h = {}; (full?.payload?.headers || []).forEach(x => h[x.name] = x.value);
+          out.push({ id: m.id, from: h.From || '', subject: h.Subject || '(no subject)', date: h.Date || '', snippet: full?.snippet || '' });
+        }
+        return sendJSON(res, 200, { connected: true, messages: out });
+      }
+      if (method === 'GET' && p === '/api/google/calendar') {
+        const now = new Date(), end = new Date(Date.now() + 7 * 86400000);
+        const { status, body } = await googleApi(user.id, `https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=${encodeURIComponent(now.toISOString())}&timeMax=${encodeURIComponent(end.toISOString())}&singleEvents=true&orderBy=startTime&maxResults=25`);
+        if (status === 401) return sendJSON(res, 200, { connected: false, events: [] });
+        if (status !== 200) return sendJSON(res, 502, { error: 'Could not read Calendar right now.' });
+        const fb = await googleApi(user.id, `https://www.googleapis.com/calendar/v3/freeBusy?alt=json`);
+        return sendJSON(res, 200, { connected: true, events: (body.items || []).map(e => ({ summary: e.summary, start: e.start?.dateTime || e.start?.date, end: e.end?.dateTime || e.end?.date, location: e.location || '' })), freeBusy: fb.body || null });
+      }
+      if (method === 'GET' && p === '/api/google/drive') {
+        const { status, body } = await googleApi(user.id, 'https://www.googleapis.com/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime%20desc');
+        if (status === 401) return sendJSON(res, 200, { connected: false, files: [] });
+        if (status !== 200) return sendJSON(res, 502, { error: 'Could not read Drive right now.' });
+        return sendJSON(res, 200, { connected: true, files: body.files || [] });
+      }
+      if (method === 'GET' && seg[1] === 'google' && seg[2] === 'drive' && seg[3]) {
+        const { status, body } = await googleApi(user.id, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(seg[3])}/export?mimeType=text/plain`);
+        if (status === 401) return sendJSON(res, 200, { connected: false });
+        if (status !== 200) {
+          const dl = await googleApi(user.id, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(seg[3])}?alt=media`);
+          if (dl.status !== 200) return sendJSON(res, 502, { error: 'Could not read that file.' });
+          return sendJSON(res, 200, { connected: true, text: typeof dl.body === 'string' ? dl.body : JSON.stringify(dl.body) });
+        }
+        return sendJSON(res, 200, { connected: true, text: typeof body === 'string' ? body : JSON.stringify(body) });
+      }
+      if (method === 'POST' && p === '/api/integrations/draft') {
+        const b = await readBody(req);
+        const id = uid();
+        db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id, user.id, String(b.kind || 'email'), JSON.stringify(b.draft || b));
+        return sendJSON(res, 200, { id, draft: b.draft || b, message: 'Draft saved. Nothing has been sent — approve the exact draft to send it.' });
+      }
+      if (method === 'POST' && p === '/api/integrations/send-draft') {
+        const b = await readBody(req);
+        const d = db.prepare('SELECT * FROM drafts WHERE id=? AND user_id=?').get(b.draftId, user.id);
+        if (!d || d.status !== 'pending') return sendJSON(res, 404, { error: 'Draft not found or already handled.' });
+        if (b.approved !== true) return sendJSON(res, 400, { error: 'Approve the exact draft first.' });
+        const payload = JSON.parse(d.payload);
+        if (d.kind === 'email') {
+          const token = await googleAccess(user.id);
+          if (!token) return sendJSON(res, 400, { error: 'Gmail is not connected.' });
+          const raw = Buffer.from(`To: ${payload.to}\r\nSubject: ${payload.subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${payload.body}`).toString('base64url');
+          const r = await fetchTimeout('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': UA }, body: JSON.stringify({ raw }) }, 30000);
+          if (!r.ok) return sendJSON(res, 502, { error: 'Gmail send failed.' });
+          db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
+          return sendJSON(res, 200, { ok: true, message: 'Email sent.' });
+        }
+        if (d.kind === 'event') {
+          const token = await googleAccess(user.id);
+          if (!token) return sendJSON(res, 400, { error: 'Calendar is not connected.' });
+          const r = await fetchTimeout('https://www.googleapis.com/calendar/v3/calendars/primary/events', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': UA }, body: JSON.stringify(payload) }, 30000);
+          if (!r.ok) return sendJSON(res, 502, { error: 'Calendar event creation failed.' });
+          db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
+          return sendJSON(res, 200, { ok: true, message: 'Event created.' });
+        }
+        return sendJSON(res, 400, { error: 'Unknown draft kind.' });
+      }
+      if (method === 'GET' && p === '/api/spotify/me') {
+        const t = getToken(user.id, 'spotify');
+        if (!t) return sendJSON(res, 200, { connected: false });
+        const r = await fetchTimeout('https://api.spotify.com/v1/me', { headers: { 'Authorization': 'Bearer ' + t.access, 'User-Agent': UA } }, 30000);
+        if (!r.ok) return sendJSON(res, 200, { connected: false });
+        return sendJSON(res, 200, { connected: true, profile: await r.json() });
+      }
+      if (method === 'GET' && p === '/api/facebook/me') {
+        const t = getToken(user.id, 'facebook');
+        if (!t) return sendJSON(res, 200, { connected: false });
+        const r = await fetchTimeout('https://graph.facebook.com/v21.0/me?fields=id,name,email', { headers: { 'Authorization': 'Bearer ' + t.access, 'User-Agent': UA } }, 30000);
+        if (!r.ok) return sendJSON(res, 200, { connected: false });
+        return sendJSON(res, 200, { connected: true, profile: await r.json() });
+      }
+      if (method === 'GET' && p === '/api/places/search') {
+        const key = cfg('GOOGLE_PLACES_API_KEY', 'places_api_key') || process.env.GOOGLE_PLACES_API_KEY;
+        if (!key) return sendJSON(res, 200, { connected: false, results: [] });
+        const r = await fetchTimeout('https://places.googleapis.com/v1/places:searchText', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.rating,places.id', 'User-Agent': UA }, body: JSON.stringify({ textQuery: u.searchParams.get('query') || '' }) }, 30000);
+        if (!r.ok) return sendJSON(res, 502, { error: 'Places search failed.' });
+        return sendJSON(res, 200, { connected: true, results: (await r.json()).places || [] });
+      }
+      if (method === 'GET' && p === '/api/stripe/balance') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const sec = getSetting('stripe_secret_enc') ? decryptText(getSetting('stripe_secret_enc')) : process.env.STRIPE_SECRET_KEY;
+        if (!sec) return sendJSON(res, 200, { connected: false });
+        const r = await fetchTimeout('https://api.stripe.com/v1/balance', { headers: { 'Authorization': 'Basic ' + Buffer.from(sec + ':').toString('base64'), 'User-Agent': UA } }, 30000);
+        if (!r.ok) return sendJSON(res, 502, { error: 'Stripe read failed.' });
+        return sendJSON(res, 200, { connected: true, balance: await r.json() });
+      }
+      // Owner-only setup
+      if (method === 'GET' && p === '/api/owner/config') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        return sendJSON(res, 200, {
+          googleClientId: googleClientId() || '', googleClientIdSet: !!googleClientId(),
+          googleClientSecretSet: !!googleClientSecret(), googleRedirectUri: googleRedirectUri(),
+          placesApiKeySet: !!(cfg('GOOGLE_PLACES_API_KEY', 'places_api_key') || process.env.GOOGLE_PLACES_API_KEY),
+          spotifyClientIdSet: !!cfg('SPOTIFY_CLIENT_ID', 'spotify_client_id'),
+          facebookAppIdSet: !!cfg('FACEBOOK_APP_ID', 'facebook_app_id'),
+          stripeSecretSet: !!(getSetting('stripe_secret_enc') || process.env.STRIPE_SECRET_KEY),
+          tokenKeySet: !!encKeyBytes(), publicUrl: PUBLIC_URL,
+        });
+      }
+      if (method === 'POST' && p === '/api/owner/config') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const b = await readBody(req);
+        if (b.googleClientId) setSetting('google_client_id', String(b.googleClientId));
+        if (b.googleClientSecret) setSetting('google_client_secret_enc', encryptText(String(b.googleClientSecret)));
+        if (b.googleRedirectUri) setSetting('google_redirect_uri', String(b.googleRedirectUri));
+        if (b.placesApiKey) setSetting('places_api_key', String(b.placesApiKey));
+        if (b.spotifyClientId) setSetting('spotify_client_id', String(b.spotifyClientId));
+        if (b.spotifyClientSecret) setSetting('spotify_client_secret_enc', encryptText(String(b.spotifyClientSecret)));
+        if (b.facebookAppId) setSetting('facebook_app_id', String(b.facebookAppId));
+        if (b.facebookAppSecret) setSetting('facebook_app_secret_enc', encryptText(String(b.facebookAppSecret)));
+        if (b.stripeSecret) setSetting('stripe_secret_enc', encryptText(String(b.stripeSecret)));
+        return sendJSON(res, 200, { ok: true, message: 'Saved. Secrets are stored encrypted and are never shown back.' });
+      }
+      if (method === 'POST' && p === '/api/owner/generate-key') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const key = crypto.randomBytes(32).toString('hex');
+        setSetting('token_encryption_key', key);
+        return sendJSON(res, 200, { ok: true, key, message: 'Copy this key into TOKEN_ENCRYPTION_KEY in your environment now — it is shown only once here.' });
+      }
+      if (method === 'POST' && p === '/api/account/set-premium') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only. Premium is set by the owner after a Stripe payment is confirmed in Stripe.' });
+        const b = await readBody(req);
+        const targetEmail = String(b.email || OWNER_EMAIL).toLowerCase();
+        const row = db.prepare('SELECT * FROM users WHERE lower(email)=?').get(targetEmail);
+        if (!row) return sendJSON(res, 404, { error: 'No account with that email yet — they need to sign in first.' });
+        db.prepare('UPDATE users SET premium=? WHERE id=?').run(b.premium ? 1 : 0, row.id);
+        return sendJSON(res, 200, { ok: true, email: row.email, premium: !!b.premium });
+      }
+      if (method === 'POST' && p === '/api/account/delete') {
+        const id = user.id;
+        db.prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE user_id=?)').run(id);
+        db.prepare('DELETE FROM conversations WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM memories WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM goals WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM reports WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM usage WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM users WHERE id=?').run(id);
+        res.setHeader('Set-Cookie', 'dc_session=; HttpOnly; Path=/; Max-Age=0');
+        return sendJSON(res, 200, { ok: true, message: 'Your account and its chats, memories, goals and connected tokens were deleted. Premium billing is cancelled separately in Google Play or Stripe.' });
+      }
+      if (method === 'POST' && p === '/api/delete-request') {
+        const b = await readBody(req);
+        const email = String(b.email || '').trim();
+        if (!email.includes('@')) return sendJSON(res, 400, { error: 'A valid email is required.' });
+        const id = uid();
+        db.prepare('INSERT INTO deletion_requests(id,email,reason) VALUES(?,?,?)').run(id, email, String(b.reason || '').slice(0, 1000));
+        return sendJSON(res, 200, { ok: true, id, mailto: 'mailto:deepcurrentaiofficial@gmail.com?subject=' + encodeURIComponent('Deep Current account deletion request') + '&body=' + encodeURIComponent(`Please delete my Deep Current account.\nEmail: ${email}\nRequest ID: ${id}\nReason: ${b.reason || ''}`) });
+      }
+      return sendJSON(res, 404, { error: 'Unknown API route.' });
+    }
+
+    // Static files / SPA fallback
+    if (method === 'GET') {
+      let fp = path.join(PUBLIC_DIR, decodeURIComponent(p));
+      if (p === '/') fp = path.join(PUBLIC_DIR, 'index.html');
+      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) return serveFile(res, fp);
+      if (!p.startsWith('/api/')) return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not found');
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) sendJSON(res, 500, { error: 'Something went wrong.' });
+    else res.end();
+  }
+});
+
+server.listen(PORT, () => console.log(`Deep Current listening on :${PORT} (public URL ${PUBLIC_URL})`));

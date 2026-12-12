@@ -1,0 +1,8 @@
+data/
+.env
+node_modules/
+*.log
+# Binary assets are generated at startup from assets-b64.js (text-only push);
+# real files uploaded via the GitHub web UI also live here and are not pushed.
+public/assets/*.png
+public/assets/*.webp
