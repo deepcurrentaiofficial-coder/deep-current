@@ -295,9 +295,9 @@ function renderAvatar(v) {
     <div class="row"><button id="avSave">Save my avatar</button><button id="avReset" class="ghost">Reset to Ripple</button></div>
     <p class="muted" id="avMsg"></p>
     <h3>Voice</h3>
-    <div class="row"><label>Voice engine <select id="voiceEngine"><option value="realistic">Realistic voice (online, free)</option><option value="device">Device voice</option></select></label><label>Voice <select id="voiceSel"></select></label><label>Speed <input type="range" id="voiceRate" min="0.7" max="1.4" step="0.1" value="1"></label><label>Pitch <input type="range" id="voicePitch" min="0.7" max="1.3" step="0.1" value="1"></label></div>
+    <div class="row"><label>Voice engine <select id="voiceEngine"><option value="ripple">Ripple voice — cute &amp; bubbly, matches the droplet</option><option value="realistic">Realistic human voice (online, free)</option><option value="device">Device voice</option></select></label><label>Voice <select id="voiceSel"></select></label><label>Speed <input type="range" id="voiceRate" min="0.7" max="1.4" step="0.1" value="1"></label><label>Pitch <input type="range" id="voicePitch" min="0.7" max="1.3" step="0.1" value="1"></label></div>
     <div class="row"><button id="voiceTest">Hear my voice</button><label><input type="checkbox" id="voiceAuto" style="width:auto"> Read replies out loud automatically</label></div>
-    <p class="muted">Realistic voice is a natural human-like voice, free, no account — it plays online audio instead of your device's generic voice. Device voice works offline. Tap the speaker button on any reply to hear just that one.</p></div>`;
+    <p class="muted">Ripple voice is cute, bubbly and high-pitched, like the water droplet himself — not a grown-up human voice. Realistic is a natural human voice, Device is your phone's own voice. Tap the speaker button on any reply to hear just that one.</p></div>`;
   const grid = $('#avGrid');
   AVATARS.forEach(p => {
     const b = document.createElement('button'); b.className = 'ghost'; b.style.background = `linear-gradient(135deg, ${p.c1}, ${p.c2}, ${p.c3})`; b.style.color = '#fff'; b.textContent = p.name + (p.id === a.preset ? ' ✓' : '');
@@ -308,7 +308,7 @@ function renderAvatar(v) {
   $('#avSave').onclick = () => { saveAvatar({ ...loadAvatar(), preset: a.preset, name: $('#avName').value.trim() || 'Ripple', c1: $('#avC1').value, c2: $('#avC2').value, c3: $('#avC3').value, eyes: $('#avEyes').value, accessory: $('#avAcc').value, size: Number($('#avSize').value), speed: Number($('#avSpeed').value) }); applyAvatar(); $('#avMsg').textContent = 'Saved — that is your avatar now.'; };
   $('#avReset').onclick = () => { localStorage.removeItem('dc_avatar'); applyAvatar(); renderAvatar(v); };
   // Voice
-  const eng = $('#voiceEngine'); eng.value = localStorage.getItem('dc_voice_engine') || 'realistic';
+  const eng = $('#voiceEngine'); eng.value = localStorage.getItem('dc_voice_engine') || 'ripple';
   eng.onchange = () => localStorage.setItem('dc_voice_engine', eng.value);
   const sel = $('#voiceSel');
   const score = (vo) => (/google us english|natural|neural|aria|jenny|guy|samantha/i.test(vo.name) ? 0 : 1) + (/en-US/i.test(vo.lang) ? 0 : 2);
@@ -321,7 +321,7 @@ function renderAvatar(v) {
   const savedPitch = localStorage.getItem('dc_voice_pitch'); if (savedPitch) $('#voicePitch').value = savedPitch;
   $('#voiceAuto').checked = localStorage.getItem('dc_voice_auto') === '1';
   $('#voiceAuto').onchange = (e) => localStorage.setItem('dc_voice_auto', e.target.checked ? '1' : '0');
-  $('#voiceTest').onclick = () => speakText('Hi, I am ' + currentAvatar().name + ', your Deep Current avatar. How can I help today?');
+  $('#voiceTest').onclick = () => speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?');
 }
 let realisticAudio = null;
 function stopRealistic() { if (realisticAudio) { try { realisticAudio.pause(); } catch {} realisticAudio = null; } }
@@ -348,12 +348,22 @@ async function playRealistic(text, onend) {
 }
 function speakText(text, onend) {
   stopRealistic(); speechSynthesis.cancel();
-  if ((localStorage.getItem('dc_voice_engine') || 'realistic') === 'realistic') { playRealistic(text, onend); return; }
+  const engine = localStorage.getItem('dc_voice_engine') || 'ripple';
+  if (engine === 'realistic') { playRealistic(text, onend); return; }
   if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); if (onend) onend(); return; }
   const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
-  const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
-  if (vs[idx]) u.voice = vs[idx];
-  u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
+  const vs = speechSynthesis.getVoices();
+  if (engine === 'ripple') {
+    // Cute, bubbly character voice to match the droplet: pick the friendliest
+    // voice on the device, pitch it up, speak a touch faster.
+    const cute = vs.find(v => /samantha|zira|aria|jenny|google us english|google uk english female/i.test(v.name)) || vs.find(v => /female|google/i.test(v.name)) || vs[0];
+    if (cute) u.voice = cute;
+    u.pitch = 1.35; u.rate = 1.15;
+  } else {
+    const idx = Number(localStorage.getItem('dc_voice') || 0);
+    if (vs[idx]) u.voice = vs[idx];
+    u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
+  }
   if (onend) u.onend = onend;
   speechSynthesis.speak(u);
 }
