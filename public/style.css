@@ -24,9 +24,9 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
 .ripple-avatar{width:76px;height:76px;margin:0 auto;position:relative;overflow:hidden;border-radius:50%;filter:drop-shadow(0 0 14px rgba(45,212,191,.45));cursor:pointer}
 .ripple-avatar img{width:128%;height:128%;margin:-14% 0 0 -14%;object-fit:cover;display:block;transform-origin:center;will-change:transform}
 @keyframes rippleMoveInside{0%,100%{transform:translate(0,0) rotate(-3deg) scale(1)}25%{transform:translate(5px,-6px) rotate(2deg) scale(1.06,0.94)}50%{transform:translate(-5px,3px) rotate(3deg) scale(0.95,1.06)}75%{transform:translate(3px,5px) rotate(-2deg) scale(1.04,0.97)}}
-.ripple-avatar .zzz{position:absolute;top:2px;right:4px;font-size:13px;font-weight:700;opacity:0;text-shadow:0 0 4px #000}
+.ripple-avatar .zzz{position:absolute;top:2px;right:4px;font-size:13px;font-weight:700;opacity:0;display:none;text-shadow:0 0 4px #000}
 .ripple-avatar[data-state="sleeping"] img{animation-duration:8s;filter:brightness(.6) saturate(.85)}
-.ripple-avatar[data-state="sleeping"] .zzz{opacity:1}
+.ripple-avatar[data-state="sleeping"] .zzz{opacity:1;display:block}
 .ripple-avatar[data-state="thinking"] img{animation-duration:1.4s}
 .ripple-avatar[data-state="searching"] img{animation-duration:1.1s}
 .ripple-avatar[data-state="happy"] img{animation:rippleMoveInside .6s ease-in-out 3}
@@ -68,7 +68,7 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
 .ripple-avatar[data-state="sleeping"] .eye{animation:none;transform:scaleY(.1)}
 .ripple-avatar[data-state="sleeping"] .smile{opacity:.5}
 .ripple-avatar[data-state="sleeping"] .wave,.ripple-avatar[data-state="sleeping"] .bubble{animation-duration:7s}
-.ripple-avatar[data-state="sleeping"] .zzz{opacity:1;position:absolute;top:-6px;right:-14px;color:#a7f3d0;font-size:15px;font-weight:700;animation:zzzFloat 3s ease-in-out infinite}
+.ripple-avatar[data-state="sleeping"] .zzz{opacity:1;display:block;position:absolute;top:2px;right:4px;color:#a7f3d0;font-size:15px;font-weight:700;animation:zzzFloat 3s ease-in-out infinite}
 @keyframes zzzFloat{0%{transform:translateY(4px);opacity:0}30%{opacity:1}100%{transform:translateY(-10px);opacity:0}}
 /* Waking — stretches up, brightens */
 .ripple-avatar[data-state="waking"]{animation:wakeStretch 1.2s ease-in-out 1}

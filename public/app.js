@@ -234,6 +234,7 @@ function animateRipple() {
   requestAnimationFrame(animateRipple);
 }
 requestAnimationFrame(animateRipple);
+setInterval(animateRipple, 60);
 function applyAvatar() {
   const a = currentAvatar();
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.setAttribute('stop-color', v); };
