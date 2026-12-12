@@ -508,10 +508,12 @@ function speakText(text, onend) {
     // Voice that matches the droplet's looks: cute, bubbly, high and bouncy,
     // like a little cartoon water character — never a grown-up human voice.
     // Don's rule (Dec 12): anyone who sees the avatar and hears him should
-    // think "yeah, that definitely sounds like what he looks like."
+    // think "yeah, that definitely sounds like what he looks like." But keep
+    // it pleasant, not shrill — cute and high is fine, annoying is not, so
+    // the pitch stays clearly up without going chipmunk.
     const cute = vs.find(v => /samantha|zira|aria|jenny|google us english|google uk english female/i.test(v.name)) || vs.find(v => /female|google/i.test(v.name)) || vs[0];
     if (cute) u.voice = cute;
-    u.pitch = 1.6; u.rate = 1.25;
+    u.pitch = 1.45; u.rate = 1.2;
   } else {
     const idx = Number(localStorage.getItem('dc_voice') || 0);
     if (vs[idx]) u.voice = vs[idx];
