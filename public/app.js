@@ -170,7 +170,7 @@ function startListening() {
     }
   };
   rec.onerror = () => { if (callMode && !callBusy) setTimeout(startListening, 800); };
-  rec.onend = () => { if (callMode && !callBusy && !speechSynthesis.speaking) setTimeout(startListening, 400); };
+  rec.onend = () => { if (callMode && !callBusy && !('speechSynthesis' in window && speechSynthesis.speaking)) setTimeout(startListening, 400); };
   try { rec.start(); setCallStatus('Listening… speak now'); setRipple('listening'); } catch {}
 }
 function startCall() {
@@ -224,12 +224,12 @@ let rippleT = 0;
 function animateRipple() {
   const img = document.getElementById('rippleImg');
   if (img) {
-    rippleT += 0.05;
-    const speed = rippleState === 'thinking' ? 2.4 : rippleState === 'searching' ? 2.8 : rippleState === 'sleeping' ? 0.4 : 1;
+    rippleT += 0.016;
+    const speed = rippleState === 'thinking' ? 1.6 : rippleState === 'searching' ? 1.8 : rippleState === 'sleeping' ? 0.3 : 1;
     const t = rippleT * speed;
-    const dx = Math.sin(t * 0.9) * 5, dy = Math.sin(t * 1.3) * 5 - 2;
-    const rot = Math.sin(t * 0.7) * 3;
-    const sx = 1 + Math.sin(t * 1.1) * 0.04, sy = 1 + Math.cos(t * 0.9) * 0.05;
+    const dx = Math.sin(t * 0.9) * 3, dy = Math.sin(t * 1.3) * 3 - 1;
+    const rot = Math.sin(t * 0.7) * 1.5;
+    const sx = 1 + Math.sin(t * 1.1) * 0.02, sy = 1 + Math.cos(t * 0.9) * 0.025;
     img.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
     if (rippleState === 'sleeping') img.style.filter = 'brightness(.6) saturate(.85)';
     else img.style.filter = '';
@@ -237,7 +237,6 @@ function animateRipple() {
   requestAnimationFrame(animateRipple);
 }
 requestAnimationFrame(animateRipple);
-setInterval(animateRipple, 60);
 function applyAvatar() {
   const a = currentAvatar();
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.setAttribute('stop-color', v); };
@@ -338,8 +337,8 @@ function renderAvatar(v) {
   eng.onchange = () => localStorage.setItem('dc_voice_engine', eng.value);
   const sel = $('#voiceSel');
   const score = (vo) => (/google us english|natural|neural|aria|jenny|guy|samantha/i.test(vo.name) ? 0 : 1) + (/en-US/i.test(vo.lang) ? 0 : 2);
-  const fillVoices = () => { const vs = speechSynthesis.getVoices().slice().sort((a, b) => score(a) - score(b)); sel.innerHTML = vs.map((vo, i) => `<option value="${speechSynthesis.getVoices().indexOf(vo)}">${esc(vo.name)} (${esc(vo.lang)})</option>`).join('') || '<option value="">No voices on this device</option>'; const saved = localStorage.getItem('dc_voice'); if (saved !== null && speechSynthesis.getVoices()[Number(saved)]) sel.value = saved; else if (vs[0]) sel.value = speechSynthesis.getVoices().indexOf(vs[0]); };
-  fillVoices(); speechSynthesis.onvoiceschanged = fillVoices;
+  const fillVoices = () => { if (!('speechSynthesis' in window)) { sel.innerHTML = '<option value="">No voices on this device</option>'; return; } const vs = speechSynthesis.getVoices().slice().sort((a, b) => score(a) - score(b)); sel.innerHTML = vs.map((vo, i) => `<option value="${speechSynthesis.getVoices().indexOf(vo)}">${esc(vo.name)} (${esc(vo.lang)})</option>`).join('') || '<option value="">No voices on this device</option>'; const saved = localStorage.getItem('dc_voice'); if (saved !== null && speechSynthesis.getVoices()[Number(saved)]) sel.value = saved; else if (vs[0]) sel.value = speechSynthesis.getVoices().indexOf(vs[0]); };
+  fillVoices(); if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = fillVoices;
   sel.onchange = () => localStorage.setItem('dc_voice', sel.value);
   $('#voiceRate').onchange = (e) => localStorage.setItem('dc_voice_rate', e.target.value);
   $('#voicePitch').onchange = (e) => localStorage.setItem('dc_voice_pitch', e.target.value);

@@ -27,9 +27,6 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
 .ripple-avatar .zzz{position:absolute;top:2px;right:4px;font-size:13px;font-weight:700;opacity:0;display:none;text-shadow:0 0 4px #000}
 .ripple-avatar[data-state="sleeping"] img{animation-duration:8s;filter:brightness(.6) saturate(.85)}
 .ripple-avatar[data-state="sleeping"] .zzz{opacity:1;display:block}
-.ripple-avatar[data-state="thinking"] img{animation-duration:1.4s}
-.ripple-avatar[data-state="searching"] img{animation-duration:1.1s}
-.ripple-avatar[data-state="happy"] img{animation:rippleMoveInside .6s ease-in-out 3}
 .ripple-avatar[data-state="listening"] img{animation-duration:2.4s}
 .ripple-avatar svg{width:100%;height:100%;display:block;overflow:visible}
 .ripple-avatar .wave{animation:waveSlide 3.2s linear infinite}
