@@ -29,6 +29,11 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
 .ripple-avatar .b2{animation-delay:1.1s}.ripple-avatar .b3{animation-delay:2.2s}
 .ripple-avatar .eye{animation:blink 4.5s ease-in-out infinite;transform-origin:center;transform-box:fill-box}
 .ripple-avatar .zzz,.ripple-avatar .ripple-dots{opacity:0;pointer-events:none}
+.avatar-acc{position:absolute;top:-14px;right:-8px;font-size:22px;pointer-events:none;filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))}
+.ripple-avatar[data-eyes="happy"] .eye{transform:scaleY(.35)}
+.ripple-avatar[data-eyes="sleepy"] .eye{transform:scaleY(.15)}
+.ripple-avatar[data-eyes="happy"] .smile{stroke-width:4}
+#customizeAvatarBtn{cursor:pointer}
 @keyframes rippleBob{0%,100%{transform:translateY(0) rotate(-1deg)}50%{transform:translateY(-5px) rotate(1.5deg)}}
 @keyframes waveSlide{from{transform:translateX(0)}to{transform:translateX(-25px)}}
 @keyframes bubbleRise{0%{transform:translateY(0);opacity:0}25%{opacity:.8}100%{transform:translateY(-22px);opacity:0}}

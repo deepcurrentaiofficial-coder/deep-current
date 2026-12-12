@@ -22,6 +22,7 @@
       <button class="ghost" data-nav="memory">Memory</button>
       <button class="ghost" data-nav="integrations">Integrations</button>
       <button class="ghost" data-nav="upgrade">Upgrade / Premium</button>
+      <button class="ghost" data-nav="avatar">Avatar &amp; Voice</button>
       <button class="ghost" data-nav="account">Account</button>
     </div>
     <div class="muted" id="usageLine"></div>
@@ -32,7 +33,7 @@
         <svg viewBox="0 0 100 100" aria-hidden="true">
           <defs>
             <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#5eead4"/><stop offset="55%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#0e7490"/>
+              <stop id="gradStop1" offset="0%" stop-color="#5eead4"/><stop id="gradStop2" offset="55%" stop-color="#14b8a6"/><stop id="gradStop3" offset="100%" stop-color="#0e7490"/>
             </linearGradient>
             <clipPath id="dropClip"><path d="M50 4 C50 4 14 42 14 62 A36 36 0 0 0 86 62 C86 42 50 4 50 4 Z"/></clipPath>
           </defs>
@@ -52,7 +53,9 @@
         </svg>
         <span class="zzz" aria-hidden="true">Z z z</span>
         <span class="ripple-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="avatar-acc" id="avatarAcc" aria-hidden="true"></span>
       </div>
+      <button class="ghost" id="customizeAvatarBtn" style="margin-top:6px;padding:4px 10px;font-size:12px">Customize avatar &amp; voice</button>
       <div class="sub">Five AI models. One $4.99 subscription.</div>
       <div class="muted" id="rippleStatus">Ripple is awake and ready</div>
     </header>
