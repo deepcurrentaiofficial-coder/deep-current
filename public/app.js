@@ -346,7 +346,7 @@ function renderAvatar(v) {
   const savedPitch = localStorage.getItem('dc_voice_pitch'); if (savedPitch) $('#voicePitch').value = savedPitch;
   $('#voiceAuto').checked = localStorage.getItem('dc_voice_auto') === '1';
   $('#voiceAuto').onchange = (e) => localStorage.setItem('dc_voice_auto', e.target.checked ? '1' : '0');
-  $('#voiceTest').onclick = () => { const b = $('#voiceTest'); b.textContent = '🔊 Playing…'; speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?', () => { b.textContent = 'Hear my voice'; }); };
+  $('#voiceTest').onclick = () => { const b = $('#voiceTest'); b.textContent = '🔊 Playing…'; let done = false; const restore = () => { if (!done) { done = true; b.textContent = 'Hear my voice'; } }; speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?', restore); setTimeout(restore, 12000); };
 }
 let realisticAudio = null;
 function stopRealistic() { if (realisticAudio) { try { realisticAudio.pause(); } catch {} realisticAudio = null; } }
