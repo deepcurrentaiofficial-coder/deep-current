@@ -316,30 +316,33 @@ function saveAvatar(a) { localStorage.setItem('dc_avatar', JSON.stringify(a)); }
 function currentAvatar() { const s = loadAvatar(); const p = AVATARS.find(a => a.id === s.preset) || AVATARS[0]; return { preset: p.id, name: s.name || p.name, c1: s.c1 || p.c1, c2: s.c2 || p.c2, c3: s.c3 || p.c3, eyes: s.eyes || 'calm', accessory: s.accessory || 'none', size: s.size || 76, speed: s.speed || 1 }; }
 // Droplet itself moves inside the still circle, driven by JS every frame so it
 // cannot be paused by the browser like a CSS animation can.
-let rippleT = 0;
+let rippleT = 0, mouthKick = 0;
 function animateRipple() {
-  const img = document.getElementById('rippleImg');
-  if (img) {
+  const wrap = document.getElementById('rippleImgWrap');
+  const mouth = document.getElementById('rippleMouth');
+  if (wrap) {
     rippleT += 0.016;
+    mouthKick = Math.max(0, mouthKick - 0.05);
     const speed = rippleState === 'thinking' ? 1.6 : rippleState === 'searching' ? 1.8 : rippleState === 'sleeping' ? 0.3 : 1;
     const t = rippleT * speed;
     let dx = Math.sin(t * 0.9) * 3, dy = Math.sin(t * 1.3) * 3 - 1;
     let rot = Math.sin(t * 0.7) * 1.5;
     let sx = 1 + Math.sin(t * 1.1) * 0.02, sy = 1 + Math.cos(t * 0.9) * 0.025;
     if (rippleState === 'speaking') {
-      // Talking: fast rhythmic squash-and-stretch + bob, like a mouth
-      // opening and closing — the droplet visibly talks while it speaks.
-      // Still inside this one animator: nothing else may write the img
+      // Talking: the MOUTH does the talking — it opens and closes in a
+      // syllable-like rhythm, plus a kick on every spoken word. The body
+      // only bobs gently now; the old whole-body squash just looked like
+      // squeezing up and down, not talking (Don, Dec 12).
+      // Still inside this one animator: nothing else may write the wrap
       // transform, or the avatar seizes again (Dec 12 fix).
-      const tt = rippleT * 7;
-      dy += Math.sin(tt) * 2.5;
-      sx = 1 - Math.sin(tt) * 0.05;
-      sy = 1 + Math.sin(tt) * 0.07;
-      rot = Math.sin(tt * 0.5) * 2;
-    }
-    img.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
-    if (rippleState === 'sleeping') img.style.filter = 'brightness(.6) saturate(.85)';
-    else img.style.filter = '';
+      const tt = rippleT * 6;
+      dy += Math.sin(tt * 0.9) * 1.5;
+      rot = Math.sin(tt * 0.4) * 1;
+      const rhythm = Math.abs(Math.sin(tt * 1.9) * 0.65 + Math.sin(tt * 3.1 + 1.3) * 0.35);
+      const open = Math.min(1, 0.15 + rhythm * 0.85 + mouthKick);
+      if (mouth) { mouth.style.opacity = '1'; mouth.style.transform = `scale(${(0.8 + open * 0.3).toFixed(2)}, ${(0.2 + open).toFixed(2)})`; }
+    } else if (mouth) { mouth.style.opacity = '0'; }
+    wrap.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) rotate(${rot.toFixed(1)}deg) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
   }
   requestAnimationFrame(animateRipple);
 }
@@ -429,7 +432,7 @@ function renderAvatar(v) {
     <div class="row"><label>Voice engine <select id="voiceEngine"><option value="ripple">Ripple voice — cute &amp; bubbly, matches the droplet</option><option value="realistic">Realistic human voice (online, free)</option><option value="device">Device voice</option></select></label><label>Voice <select id="voiceSel"></select></label><label>Speed <input type="range" id="voiceRate" min="0.7" max="1.4" step="0.1" value="1"></label><label>Pitch <input type="range" id="voicePitch" min="0.7" max="1.3" step="0.1" value="1"></label></div>
     <div class="row"><button id="voiceTest">Hear my voice</button><label><input type="checkbox" id="voiceAuto" style="width:auto"> Read replies out loud automatically</label></div>
     <p class="muted" id="voiceStatus"></p>
-    <p class="muted">Ripple voice is cute, bubbly and high-pitched, like the water droplet himself — not a grown-up human voice. Realistic is a natural human voice, Device is your phone's own voice. Tap the speaker button on any reply to hear just that one.</p></div>`;
+    <p class="muted">Ripple voice is a cute, bubbly character voice — a natural voice played higher and faster, like the water droplet himself. Not a robot, not a grown-up human voice. Realistic is a natural human voice, Device is your phone's own voice. Tap the speaker button on any reply to hear just that one.</p></div>`;
   const grid = $('#avGrid');
   AVATARS.forEach(p => {
     const b = document.createElement('button'); b.className = 'ghost'; b.style.background = `linear-gradient(135deg, ${p.c1}, ${p.c2}, ${p.c3})`; b.style.color = '#fff'; b.textContent = p.name + (p.id === a.preset ? ' ✓' : '');
@@ -457,7 +460,7 @@ function renderAvatar(v) {
 }
 let realisticAudio = null;
 function stopRealistic() { if (realisticAudio) { try { realisticAudio.pause(); } catch {} realisticAudio = null; } }
-async function playRealistic(text, onend) {
+async function playRealistic(text, onend, cute) {
   // Natural human-like voice via Google's free TTS, chunked so long replies play in full.
   const clean = String(text || '').replace(/[*#`_>]/g, '').replace(/https?:\/\/\S+/g, '').trim();
   if (!clean) { if (onend) onend(); return; }
@@ -467,13 +470,21 @@ async function playRealistic(text, onend) {
   for (const c of chunks) {
     try {
       const url = 'https://translate.google.com/translate_tts?ie=UTF-8&tl=en-US&client=tw-ob&q=' + encodeURIComponent(c);
-      const ok = await new Promise(res => { const a = new Audio(url); realisticAudio = a; a.onended = () => res(true); a.onerror = () => res(false); a.play().catch(() => res(false)); });
+      const ok = await new Promise(res => { const a = new Audio(url); realisticAudio = a; if (cute) a.playbackRate = 1.25; a.onended = () => res(true); a.onerror = () => res(false); a.play().catch(() => res(false)); });
       if (!ok) throw new Error('tts failed');
     } catch { // fall back to the device voice for the rest
       if (!('speechSynthesis' in window) || !speechSynthesis.getVoices().length) { setVoiceStatus('Voice could not play in this browser — try Chrome on Android.'); if (onend) onend(); return; }
       const u = new SpeechSynthesisUtterance(chunks.slice(chunks.indexOf(c)).join(' ').slice(0, 1000));
-      const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
-      if (vs[idx]) u.voice = vs[idx]; u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
+      const vs = speechSynthesis.getVoices();
+      if (cute) {
+        const cv = vs.find(v => /samantha|zira|aria|jenny|google us english|google uk english female/i.test(v.name)) || vs.find(v => /female|google/i.test(v.name)) || vs[0];
+        if (cv) u.voice = cv;
+        u.pitch = 1.45; u.rate = 1.2;
+      } else {
+        const idx = Number(localStorage.getItem('dc_voice') || 0);
+        if (vs[idx]) u.voice = vs[idx]; u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
+      }
+      u.onboundary = () => { mouthKick = 1; };
       u.onend = onend; speechSynthesis.speak(u); return;
     }
   }
@@ -505,20 +516,19 @@ function speakText(text, onend) {
     playRealistic(text, doneOnce); return;
   }
   if (engine === 'ripple') {
-    // Voice that matches the droplet's looks: cute, bubbly, high and bouncy,
-    // like a little cartoon water character — never a grown-up human voice.
-    // Don's rule (Dec 12): anyone who sees the avatar and hears him should
-    // think "yeah, that definitely sounds like what he looks like." But keep
-    // it pleasant, not shrill — cute and high is fine, annoying is not, so
-    // the pitch stays clearly up without going chipmunk.
-    const cute = vs.find(v => /samantha|zira|aria|jenny|google us english|google uk english female/i.test(v.name)) || vs.find(v => /female|google/i.test(v.name)) || vs[0];
-    if (cute) u.voice = cute;
-    u.pitch = 1.45; u.rate = 1.2;
+    // Voice that matches the droplet's looks: cute, bubbly, high — and NOT
+    // robotic. The phone's built-in voice sounded like a robot even pitched
+    // up (Don, Dec 12), so Ripple now uses the natural online voice played
+    // a little faster/higher: a cheerful little water character, not a
+    // grown-up human voice, not Rumi's voice. Falls back to the device
+    // voice (pitch 1.45) if the online voice can't play.
+    playRealistic(text, doneOnce, true); return;
   } else {
     const idx = Number(localStorage.getItem('dc_voice') || 0);
     if (vs[idx]) u.voice = vs[idx];
     u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
   }
+  u.onboundary = () => { mouthKick = 1; };
   u.onend = doneOnce; u.onerror = doneOnce;
   speechSynthesis.speak(u);
 }
