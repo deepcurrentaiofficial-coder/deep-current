@@ -181,10 +181,13 @@ function startCall() {
 }
 function endCall() {
   callMode = false;
+  try { const cp = $('#callPanel'); if (cp) cp.hidden = true; } catch {}
+  try { const cb = $('#callBtn'); if (cb) cb.textContent = '🎙️ Call'; } catch {}
   try { if (callRecog) callRecog.stop(); } catch {}
-  stopRealistic(); speechSynthesis.cancel();
-  $('#callPanel').hidden = true; $('#callBtn').textContent = '🎙️ Call';
-  setRipple('idle'); setCallStatus('Voice call — tap Start to talk');
+  try { callRecog = null; } catch {}
+  try { stopRealistic(); } catch {}
+  try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
+  try { setRipple('idle'); setCallStatus('Voice call — tap Start to talk'); } catch {}
 }
 async function loadFollowups() {
   try {
@@ -343,7 +346,7 @@ function renderAvatar(v) {
   const savedPitch = localStorage.getItem('dc_voice_pitch'); if (savedPitch) $('#voicePitch').value = savedPitch;
   $('#voiceAuto').checked = localStorage.getItem('dc_voice_auto') === '1';
   $('#voiceAuto').onchange = (e) => localStorage.setItem('dc_voice_auto', e.target.checked ? '1' : '0');
-  $('#voiceTest').onclick = () => speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?');
+  $('#voiceTest').onclick = () => { const b = $('#voiceTest'); b.textContent = '🔊 Playing…'; speakText('Hi hi! I\'m ' + currentAvatar().name + '! I\'m your little water droplet friend! What shall we do today?', () => { b.textContent = 'Hear my voice'; }); };
 }
 let realisticAudio = null;
 function stopRealistic() { if (realisticAudio) { try { realisticAudio.pause(); } catch {} realisticAudio = null; } }
@@ -561,7 +564,7 @@ async function signInGoogle() {
 }
 document.addEventListener('click', async (e) => {
   const sp = e.target.closest('[data-speak]');
-  if (sp) { const msg = sp.closest('.msg'); speakText(msg ? msg.firstElementChild.textContent : ''); return; }
+  if (sp) { const msg = sp.closest('.msg'); const label = sp.textContent; sp.textContent = '🔊 Playing…'; speakText(msg ? msg.firstElementChild.textContent : '', () => { sp.textContent = label; }); return; }
   const b = e.target.closest('[data-report]');
   if (!b) return;
   const reason = prompt('Report this reply — what is wrong with it? (optional)', '') || 'Reported';
