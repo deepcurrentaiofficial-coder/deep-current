@@ -363,6 +363,7 @@ async function playRealistic(text, onend) {
       const ok = await new Promise(res => { const a = new Audio(url); realisticAudio = a; a.onended = () => res(true); a.onerror = () => res(false); a.play().catch(() => res(false)); });
       if (!ok) throw new Error('tts failed');
     } catch { // fall back to the device voice for the rest
+      if (!('speechSynthesis' in window)) { if (onend) onend(); return; }
       const u = new SpeechSynthesisUtterance(chunks.slice(chunks.indexOf(c)).join(' ').slice(0, 1000));
       const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
       if (vs[idx]) u.voice = vs[idx]; u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
@@ -372,7 +373,8 @@ async function playRealistic(text, onend) {
   if (onend) onend();
 }
 function speakText(text, onend) {
-  stopRealistic(); speechSynthesis.cancel();
+  stopRealistic();
+  try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
   const engine = localStorage.getItem('dc_voice_engine') || 'ripple';
   if (engine === 'realistic') { playRealistic(text, onend); return; }
   if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); if (onend) onend(); return; }
