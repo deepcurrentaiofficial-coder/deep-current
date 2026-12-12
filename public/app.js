@@ -144,13 +144,7 @@ function speakCallReply(text) {
   if (!text) return;
   const panel = $('#callPanel'); if (panel) panel.dataset.speaking = '1';
   setCallStatus('Ripple is speaking…'); setRipple('happy');
-  const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
-  const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
-  if (vs[idx]) u.voice = vs[idx];
-  u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
-  u.onend = () => { if (panel) panel.dataset.speaking = '0'; if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startListening(); } else setRipple('idle'); };
-  u.onerror = () => { if (panel) panel.dataset.speaking = '0'; if (callMode) startListening(); };
-  speechSynthesis.speak(u);
+  speakText(text, () => { if (panel) panel.dataset.speaking = '0'; if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startListening(); } else setRipple('idle'); });
 }
 function startListening() {
   if (!callMode || callMuted || callBusy) return;
@@ -186,7 +180,7 @@ function startCall() {
 function endCall() {
   callMode = false;
   try { if (callRecog) callRecog.stop(); } catch {}
-  speechSynthesis.cancel();
+  stopRealistic(); speechSynthesis.cancel();
   $('#callPanel').hidden = true; $('#callBtn').textContent = '🎙️ Call';
   setRipple('idle'); setCallStatus('Voice call — tap Start to talk');
 }
@@ -301,9 +295,9 @@ function renderAvatar(v) {
     <div class="row"><button id="avSave">Save my avatar</button><button id="avReset" class="ghost">Reset to Ripple</button></div>
     <p class="muted" id="avMsg"></p>
     <h3>Voice</h3>
-    <div class="row"><label>Voice <select id="voiceSel"></select></label><label>Speed <input type="range" id="voiceRate" min="0.7" max="1.4" step="0.1" value="1"></label><label>Pitch <input type="range" id="voicePitch" min="0.7" max="1.3" step="0.1" value="1"></label></div>
+    <div class="row"><label>Voice engine <select id="voiceEngine"><option value="realistic">Realistic voice (online, free)</option><option value="device">Device voice</option></select></label><label>Voice <select id="voiceSel"></select></label><label>Speed <input type="range" id="voiceRate" min="0.7" max="1.4" step="0.1" value="1"></label><label>Pitch <input type="range" id="voicePitch" min="0.7" max="1.3" step="0.1" value="1"></label></div>
     <div class="row"><button id="voiceTest">Hear my voice</button><label><input type="checkbox" id="voiceAuto" style="width:auto"> Read replies out loud automatically</label></div>
-    <p class="muted">Voices come from your device / browser — free, no extra account. Tap the speaker button on any reply to hear just that one.</p></div>`;
+    <p class="muted">Realistic voice is a natural human-like voice, free, no account — it plays online audio instead of your device's generic voice. Device voice works offline. Tap the speaker button on any reply to hear just that one.</p></div>`;
   const grid = $('#avGrid');
   AVATARS.forEach(p => {
     const b = document.createElement('button'); b.className = 'ghost'; b.style.background = `linear-gradient(135deg, ${p.c1}, ${p.c2}, ${p.c3})`; b.style.color = '#fff'; b.textContent = p.name + (p.id === a.preset ? ' ✓' : '');
@@ -314,8 +308,11 @@ function renderAvatar(v) {
   $('#avSave').onclick = () => { saveAvatar({ ...loadAvatar(), preset: a.preset, name: $('#avName').value.trim() || 'Ripple', c1: $('#avC1').value, c2: $('#avC2').value, c3: $('#avC3').value, eyes: $('#avEyes').value, accessory: $('#avAcc').value, size: Number($('#avSize').value), speed: Number($('#avSpeed').value) }); applyAvatar(); $('#avMsg').textContent = 'Saved — that is your avatar now.'; };
   $('#avReset').onclick = () => { localStorage.removeItem('dc_avatar'); applyAvatar(); renderAvatar(v); };
   // Voice
+  const eng = $('#voiceEngine'); eng.value = localStorage.getItem('dc_voice_engine') || 'realistic';
+  eng.onchange = () => localStorage.setItem('dc_voice_engine', eng.value);
   const sel = $('#voiceSel');
-  const fillVoices = () => { const vs = speechSynthesis.getVoices(); sel.innerHTML = vs.map((vo, i) => `<option value="${i}">${esc(vo.name)} (${esc(vo.lang)})</option>`).join('') || '<option value="">No voices on this device</option>'; const saved = localStorage.getItem('dc_voice'); if (saved !== null && vs[Number(saved)]) sel.value = saved; };
+  const score = (vo) => (/google us english|natural|neural|aria|jenny|guy|samantha/i.test(vo.name) ? 0 : 1) + (/en-US/i.test(vo.lang) ? 0 : 2);
+  const fillVoices = () => { const vs = speechSynthesis.getVoices().slice().sort((a, b) => score(a) - score(b)); sel.innerHTML = vs.map((vo, i) => `<option value="${speechSynthesis.getVoices().indexOf(vo)}">${esc(vo.name)} (${esc(vo.lang)})</option>`).join('') || '<option value="">No voices on this device</option>'; const saved = localStorage.getItem('dc_voice'); if (saved !== null && speechSynthesis.getVoices()[Number(saved)]) sel.value = saved; else if (vs[0]) sel.value = speechSynthesis.getVoices().indexOf(vs[0]); };
   fillVoices(); speechSynthesis.onvoiceschanged = fillVoices;
   sel.onchange = () => localStorage.setItem('dc_voice', sel.value);
   $('#voiceRate').onchange = (e) => localStorage.setItem('dc_voice_rate', e.target.value);
@@ -326,13 +323,38 @@ function renderAvatar(v) {
   $('#voiceAuto').onchange = (e) => localStorage.setItem('dc_voice_auto', e.target.checked ? '1' : '0');
   $('#voiceTest').onclick = () => speakText('Hi, I am ' + currentAvatar().name + ', your Deep Current avatar. How can I help today?');
 }
-function speakText(text) {
-  if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); return; }
-  speechSynthesis.cancel();
+let realisticAudio = null;
+function stopRealistic() { if (realisticAudio) { try { realisticAudio.pause(); } catch {} realisticAudio = null; } }
+async function playRealistic(text, onend) {
+  // Natural human-like voice via Google's free TTS, chunked so long replies play in full.
+  const clean = String(text || '').replace(/[*#`_>]/g, '').replace(/https?:\/\/\S+/g, '').trim();
+  if (!clean) { if (onend) onend(); return; }
+  const chunks = [];
+  let rest = clean.slice(0, 1200);
+  while (rest) { let cut = rest.slice(0, 180); const last = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf(', '), cut.lastIndexOf(' ')); if (rest.length > 180 && last > 60) cut = cut.slice(0, last + 1); chunks.push(cut.trim()); rest = rest.slice(cut.length).trim(); }
+  for (const c of chunks) {
+    try {
+      const url = 'https://translate.google.com/translate_tts?ie=UTF-8&tl=en-US&client=tw-ob&q=' + encodeURIComponent(c);
+      const ok = await new Promise(res => { const a = new Audio(url); realisticAudio = a; a.onended = () => res(true); a.onerror = () => res(false); a.play().catch(() => res(false)); });
+      if (!ok) throw new Error('tts failed');
+    } catch { // fall back to the device voice for the rest
+      const u = new SpeechSynthesisUtterance(chunks.slice(chunks.indexOf(c)).join(' ').slice(0, 1000));
+      const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
+      if (vs[idx]) u.voice = vs[idx]; u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
+      u.onend = onend; speechSynthesis.speak(u); return;
+    }
+  }
+  if (onend) onend();
+}
+function speakText(text, onend) {
+  stopRealistic(); speechSynthesis.cancel();
+  if ((localStorage.getItem('dc_voice_engine') || 'realistic') === 'realistic') { playRealistic(text, onend); return; }
+  if (!('speechSynthesis' in window)) { alert('Voice is not available in this browser.'); if (onend) onend(); return; }
   const u = new SpeechSynthesisUtterance(text.slice(0, 1000));
   const vs = speechSynthesis.getVoices(); const idx = Number(localStorage.getItem('dc_voice') || 0);
   if (vs[idx]) u.voice = vs[idx];
   u.rate = Number(localStorage.getItem('dc_voice_rate') || 1); u.pitch = Number(localStorage.getItem('dc_voice_pitch') || 1);
+  if (onend) u.onend = onend;
   speechSynthesis.speak(u);
 }
 async function renderGoals(v) {
