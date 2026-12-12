@@ -516,6 +516,32 @@ document.addEventListener('click', async (e) => {
   b.textContent = 'Reported ✓';
 });
 $('#send').onclick = send;
+// ---------- Voice to text (dictation, like Muse voice input) ----------
+let dictRecog = null, dictBase = '';
+function stopDictation() { try { if (dictRecog) dictRecog.stop(); } catch {} dictRecog = null; const b = $('#dictateBtn'); if (b) { b.classList.remove('listening'); b.textContent = '🎤'; b.title = 'Voice to text — tap, speak, it types for you'; } const inp = $('#input'); if (inp) inp.placeholder = 'Message Deep Current…'; }
+$('#dictateBtn').onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const btn = $('#dictateBtn');
+  if (!SR) { alert('Voice to text is not available in this browser — try Chrome on Android.'); return; }
+  if (dictRecog) { stopDictation(); return; }
+  const rec = new SR(); dictRecog = rec;
+  rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = true;
+  dictBase = $('#input').value ? $('#input').value + ' ' : '';
+  btn.classList.add('listening'); btn.textContent = '🔴'; btn.title = 'Listening… tap to stop';
+  $('#input').placeholder = 'Listening… speak now, tap 🎤 to stop';
+  rec.onresult = (e) => {
+    let interim = '', final = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) final += e.results[i][0].transcript;
+      else interim += e.results[i][0].transcript;
+    }
+    if (final) dictBase += final;
+    $('#input').value = (dictBase + interim).trim();
+  };
+  rec.onerror = () => stopDictation();
+  rec.onend = () => { if (dictRecog) { try { rec.start(); } catch { stopDictation(); } } };
+  try { rec.start(); } catch { stopDictation(); }
+};
 $('#callBtn').onclick = () => { if (callMode) endCall(); else startCall(); };
 $('#callStart').onclick = () => { if (!callMode) startCall(); callMuted = false; $('#callMute').textContent = 'Mute mic'; startListening(); };
 $('#callMute').onclick = () => { callMuted = !callMuted; $('#callMute').textContent = callMuted ? 'Unmute mic' : 'Mute mic'; if (!callMuted && callMode) startListening(); else if (callRecog) { try { callRecog.stop(); } catch {} } };
