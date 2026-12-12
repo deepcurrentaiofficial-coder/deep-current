@@ -482,11 +482,13 @@ function speakText(text, onend) {
     playRealistic(text, onend); return;
   }
   if (engine === 'ripple') {
-    // Cute, bubbly character voice to match the droplet: pick the friendliest
-    // voice on the device, pitch it up, speak a touch faster.
+    // Voice that matches the droplet's looks: cute, bubbly, high and bouncy,
+    // like a little cartoon water character — never a grown-up human voice.
+    // Don's rule (Dec 12): anyone who sees the avatar and hears him should
+    // think "yeah, that definitely sounds like what he looks like."
     const cute = vs.find(v => /samantha|zira|aria|jenny|google us english|google uk english female/i.test(v.name)) || vs.find(v => /female|google/i.test(v.name)) || vs[0];
     if (cute) u.voice = cute;
-    u.pitch = 1.35; u.rate = 1.15;
+    u.pitch = 1.6; u.rate = 1.25;
   } else {
     const idx = Number(localStorage.getItem('dc_voice') || 0);
     if (vs[idx]) u.voice = vs[idx];
