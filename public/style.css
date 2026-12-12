@@ -16,8 +16,11 @@ aside h1 span{color:var(--teal2)}
 .conv:hover,.conv.active{background:var(--navy2)}
 .conv .del{background:none;border:none;color:var(--muted);padding:0 4px}
 main{flex:1;display:flex;flex-direction:column;min-width:0}
-header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);background:var(--navy)}
-header.top img{width:72px;height:72px;border-radius:50%;object-fit:cover}
+header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);background:linear-gradient(120deg,#06283f,#0a3a56,#06283f);background-size:200% 100%;animation:currentFlow 8s ease-in-out infinite}
+@keyframes currentFlow{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+header.top img{width:72px;height:72px;border-radius:50%;object-fit:cover;animation:rippleFloat 5s ease-in-out infinite,rippleGlow 3s ease-in-out infinite;box-shadow:0 0 18px rgba(45,212,191,.45)}
+@keyframes rippleFloat{0%,100%{transform:translateY(0) rotate(0deg)}50%{transform:translateY(-5px) rotate(2deg)}}
+@keyframes rippleGlow{0%,100%{box-shadow:0 0 12px rgba(45,212,191,.35)}50%{box-shadow:0 0 26px rgba(45,212,191,.7)}}
 header.top .sub{color:var(--muted);font-size:13px}
 #view-chat{flex:1;display:flex;flex-direction:column;min-height:0}
 #messages{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
