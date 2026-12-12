@@ -85,11 +85,11 @@ async function openConv(id) {
   });
   loadConvs();
 }
-async function send() {
+async function send(retryText, retried) {
   const input = $('#input');
-  const text = input.value.trim();
+  const text = retryText || input.value.trim();
   if (!text) return;
-  input.value = '';
+  if (!retryText) input.value = '';
   setRipple($('#research').checked ? 'searching' : 'thinking');
   addMsg('user', text);
   const box = addMsg('assistant', '');
@@ -128,6 +128,12 @@ async function send() {
       await refreshAccount(); loadConvs(); loadFollowups();
     }
   } catch { bodyEl.textContent = 'Sorry, try again in a moment.'; setRipple('idle'); }
+  // Auto-retry once if the AI backend failed instead of making the user retype.
+  if (full === 'Sorry, try again in a moment.' && !retried) {
+    bodyEl.textContent = 'That reply failed — retrying…';
+    await new Promise(r => setTimeout(r, 1500));
+    return send(text, true);
+  }
   return full;
 }
 // ---------- Voice call (like Muse: talk, Ripple answers out loud, keep going) ----------

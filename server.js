@@ -151,11 +151,11 @@ function isOwner(user) { return !!user && Boolean(user.is_owner === 1 || (user.e
 
 // ---------- models & personas (honest names only) ----------
 const MODELS = {
-  'auto':   { label: 'Current Auto', groq: ['gpt-oss-120b', 'gpt-oss-20b'] },
-  'fast':   { label: 'Fast GPT-OSS 20B', groq: ['gpt-oss-20b'] },
-  'deep':   { label: 'Deep', groq: ['gpt-oss-120b', 'gpt-oss-20b'] },
-  'write':  { label: 'Write Mistral Nemo', groq: ['gpt-oss-120b', 'gpt-oss-20b'] },
-  'gemma':  { label: 'Gemma 4 31B', groq: ['gpt-oss-20b', 'gpt-oss-120b'] },
+  'auto':   { label: 'Current Auto', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
+  'fast':   { label: 'Fast GPT-OSS 20B', groq: ['gpt-oss-20b', 'llama-3.1-8b-instant'] },
+  'deep':   { label: 'Deep', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
+  'write':  { label: 'Write Mistral Nemo', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
+  'gemma':  { label: 'Gemma 4 31B', groq: ['gpt-oss-20b', 'gpt-oss-120b', 'llama-3.1-8b-instant'] },
 };
 const PERSONAS = {
   'default': 'You are Deep Current, a helpful AI assistant. Be clear, honest and concise. Never claim to be GPT-5, Claude, Gemini, or Muse Spark. If you do not know something, say so.',
@@ -262,7 +262,7 @@ async function groqStream(model, messages, onToken) {
     headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', 'User-Agent': UA, 'Accept': 'application/json' },
     body: JSON.stringify({ model, messages, stream: true, temperature: 0.7 }),
   }, 90000);
-  if (!r.ok || !r.body) return false;
+  if (!r.ok || !r.body) { try { const b = await r.text(); console.error('groqStream failed', model, r.status, String(b).slice(0, 200)); } catch { console.error('groqStream failed', model, r.status); } return false; }
   const reader = r.body.getReader();
   const dec = new TextDecoder();
   let buf = '', got = false;
@@ -428,15 +428,20 @@ async function handleChat(req, res, user) {
   // Queue for a shared AI slot so a busy moment slows replies instead of
   // overloading the backend and failing everyone at once.
   const hasSlot = await acquireAiSlot(30000);
+  if (!hasSlot) console.error('handleChat: no AI slot in 30s, trying fallback anyway');
   try {
-  if (hasSlot) for (const g of model.groq) {
-    try {
-      ok = await groqStream(g, messages, tok => { full += tok; send('token', { token: tok }); });
-      if (ok && full.trim()) break;
-      full = ''; ok = false;
-    } catch { ok = false; full = ''; }
+  for (const g of model.groq) {
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      try {
+        if (attempt) await new Promise(r => setTimeout(r, 1200));
+        ok = await groqStream(g, messages, tok => { full += tok; send('token', { token: tok }); });
+        if (ok && full.trim()) break;
+        full = ''; ok = false;
+      } catch { ok = false; full = ''; }
+    }
+    if (ok && full.trim()) break;
   }
-  if (hasSlot && (!ok || !full.trim())) {
+  if ((!ok || !full.trim())) {
     full = '';
     try {
       const p = await pollinationsReply(messages);
