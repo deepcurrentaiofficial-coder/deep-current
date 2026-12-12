@@ -106,7 +106,17 @@ function cfg(key, settingKey) {
   return process.env[key] || getSetting(settingKey || key.toLowerCase()) || null;
 }
 function googleClientId() { return cfg('GOOGLE_OAUTH_CLIENT_ID', 'google_client_id'); }
-function googleClientSecret() { const v = getSetting('google_client_secret_enc'); return v ? decryptText(v) : (process.env.GOOGLE_OAUTH_CLIENT_SECRET || null); }
+// Env var wins when set (Render is where the fresh secret lives). The DB-stored
+// secret is only a fallback for installs with no env var. Previously the DB
+// value won unconditionally, so a stale DB secret encrypted under a rotated
+// TOKEN_ENCRYPTION_KEY would either throw (GCM auth failure) or send the old
+// secret to Google, and the sign-in failed silently with no diagnosable error.
+function googleClientSecret() {
+  if (process.env.GOOGLE_OAUTH_CLIENT_SECRET) return process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+  const v = getSetting('google_client_secret_enc');
+  if (!v) return null;
+  try { return decryptText(v); } catch (e) { console.error('googleClientSecret: stored DB secret could not be decrypted (key rotated?) — ignoring it:', e.message); return null; }
+}
 function googleRedirectUri() { return cfg('GOOGLE_OAUTH_REDIRECT_URI', 'google_redirect_uri') || (PUBLIC_URL + '/'); }
 function googleScopes() { return ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/calendar.readonly', 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/drive.readonly']; }
 
@@ -422,14 +432,19 @@ async function completeGoogleAuth(code, state) {
   db.prepare('DELETE FROM oauth_states WHERE state=?').run(state);
   const clientId = googleClientId(), secret = googleClientSecret();
   if (!clientId || !secret) return { error: 'Google sign-in is not set up yet. The owner needs to add the Google Client ID and secret in Account settings.' };
+  console.log('completeGoogleAuth: exchanging code, clientId=' + String(clientId).slice(0, 12) + '…, secretLen=' + String(secret).length + ', redirect_uri=' + googleRedirectUri());
   const tokRes = await fetchTimeout('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
     body: new URLSearchParams({ code, client_id: clientId, client_secret: secret, redirect_uri: googleRedirectUri(), grant_type: 'authorization_code' }).toString(),
   }, 30000);
-  if (!tokRes.ok) return { error: 'Google sign-in failed. Please try again.' };
+  if (!tokRes.ok) {
+    let detail = '';
+    try { const j = await tokRes.json(); detail = (j.error_description || j.error || ''); console.error('completeGoogleAuth: token exchange failed', tokRes.status, JSON.stringify(j)); } catch { console.error('completeGoogleAuth: token exchange failed', tokRes.status, '(unparseable body)'); }
+    return { error: 'Google sign-in failed' + (detail ? ': ' + detail : ' (token exchange ' + tokRes.status + '). Please try again.' ) };
+  }
   const tok = await tokRes.json();
   const uiRes = await fetchTimeout('https://openidconnect.googleapis.com/v1/userinfo', { headers: { 'Authorization': 'Bearer ' + tok.access_token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
-  if (!uiRes.ok) return { error: 'Could not read your Google profile. Please try again.' };
+  if (!uiRes.ok) { console.error('completeGoogleAuth: userinfo failed', uiRes.status); return { error: 'Could not read your Google profile. Please try again.' }; }
   const profile = await uiRes.json();
   return { profile, tok };
 }
