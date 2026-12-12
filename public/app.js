@@ -156,6 +156,7 @@ function startListening() {
   const rec = new SR(); callRecog = rec;
   rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = false;
   rec.onresult = async (e) => {
+    if (callRecog !== rec) return; // stale session — a newer one is listening
     callEmptyTurns = 0;
     let interim = '', final = '';
     for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -171,6 +172,7 @@ function startListening() {
     }
   };
   rec.onerror = (e) => {
+    if (callRecog !== rec) return; // stale session
     const err = (e && e.error) || '';
     if (!callMode || callBusy) return;
     if (err === 'not-allowed' || err === 'service-not-allowed' || err === 'audio-capture' || err === 'network') {
@@ -182,6 +184,7 @@ function startListening() {
     setTimeout(startListening, 800);
   };
   rec.onend = () => {
+    if (callRecog !== rec) return; // stale session — do not kill the new one
     if (!callMode || callBusy) return;
     if ('speechSynthesis' in window && speechSynthesis.speaking) return;
     callEmptyTurns++;
