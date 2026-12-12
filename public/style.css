@@ -71,6 +71,11 @@ header.top{text-align:center;padding:10px;border-bottom:1px solid var(--border);
 .ripple-avatar[data-state="thinking"] .ripple-dots,.ripple-avatar[data-state="searching"] .ripple-dots{opacity:1}
 @keyframes dotBounce{0%,100%{transform:translateY(0);opacity:.5}50%{transform:translateY(-4px);opacity:1}}
 #rippleStatus{font-size:12px;margin-top:2px}
+#callPanel{background:var(--navy);border-top:1px solid var(--border);padding:16px;text-align:center}
+.call-ripple{font-size:52px;animation:rippleBob 2s ease-in-out infinite}
+#callPanel[data-speaking="1"] .call-ripple{animation:happyBounce .5s ease-in-out infinite}
+.call-status{font-size:16px;margin:8px 0}
+.call-transcript{max-width:640px;margin:8px auto;min-height:40px;color:var(--muted);font-size:14px;white-space:pre-wrap;text-align:left}
 header.top .sub{color:var(--muted);font-size:13px}
 #view-chat{flex:1;display:flex;flex-direction:column;min-height:0}
 #messages{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}

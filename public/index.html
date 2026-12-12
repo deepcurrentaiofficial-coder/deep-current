@@ -83,7 +83,19 @@
       </div>
       <div id="composer">
         <input id="input" placeholder="Message Deep Current…" autocomplete="off">
+        <button id="callBtn" class="ghost" title="Voice call with Ripple">🎙️ Call</button>
         <button id="send">Send</button>
+      </div>
+      <div id="callPanel" hidden>
+        <div class="call-ripple" id="callRipple">💧</div>
+        <div class="call-status" id="callStatus">Voice call — tap Start to talk</div>
+        <div class="call-transcript" id="callTranscript"></div>
+        <div class="row" style="justify-content:center">
+          <button id="callStart">Start talking</button>
+          <button id="callMute" class="ghost">Mute mic</button>
+          <button id="callEnd" class="danger">End call</button>
+        </div>
+        <p class="muted">Talk like a phone call: Ripple listens, answers out loud, and keeps going until you end it. Uses your device mic + voice — free, nothing is recorded by Deep Current.</p>
       </div>
     </section>
     <section id="view"></section>
