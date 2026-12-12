@@ -146,7 +146,19 @@ function speakCallReply(text) {
   if (!text) return;
   const panel = $('#callPanel'); if (panel) panel.dataset.speaking = '1';
   setCallStatus('Ripple is speaking…'); setRipple('happy');
-  speakText(text, () => { if (panel) panel.dataset.speaking = '0'; if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startCallListening(); } else setRipple('idle'); });
+  let restarted = false;
+  const restart = () => {
+    if (restarted) return; restarted = true;
+    if (panel) panel.dataset.speaking = '0';
+    if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startCallListening(); }
+    else setRipple('idle');
+  };
+  speakText(text, restart);
+  // Safety net: some browsers never report that the voice finished, which
+  // used to leave the call stuck and deaf after the first reply. Restart
+  // listening anyway once the reply should have finished playing.
+  const estMs = Math.min(30000, Math.max(4000, text.length * 90));
+  setTimeout(restart, estMs);
 }
 function startListening() {
   if (!callMode || callMuted || callBusy) return;
