@@ -211,9 +211,11 @@ function referralSummary(userId) {
 const MODELS = {
   'auto':   { label: 'Current Auto', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
   'fast':   { label: 'Fast GPT-OSS 20B', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
-  'deep':   { label: 'Deep', groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'] },
-  'write':  { label: 'Write Mistral Nemo', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
-  'gemma':  { label: 'Gemma 4 31B', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
+  'deep':   { label: 'Deep GPT-OSS 120B', groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'], instruction: 'Think carefully and give a thorough, well-structured answer.' },
+  'write':  { label: 'Write GPT-OSS 120B', groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'], instruction: 'Focus on clear, polished writing: drafting, rewriting, tone and structure.' },
+  'everyday': { label: 'Everyday GPT-OSS 20B', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'], instruction: 'Give a concise, practical everyday answer.' },
+  // Backward-compatible alias for old clients; label is honest, not Gemma.
+  'gemma':  { label: 'Everyday GPT-OSS 20B', groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'], instruction: 'Give a concise, practical everyday answer.' },
 };
 const PERSONAS = {
   'default': 'You are Deep Current, a helpful AI assistant. Be clear, honest and concise. Never claim to be GPT-5, Claude, Gemini, or Muse Spark. If you do not know something, say so.',
@@ -431,7 +433,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
 function serveFile(res, file, code = 200) {
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
-  res.writeHead(code, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  const ext=path.extname(file); const cache=(ext==='.html')?'no-cache':'public, max-age=86400, stale-while-revalidate=604800'; res.writeHead(code, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
   fs.createReadStream(file).pipe(res);
 }
 const ASSETLINKS = { relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.use_as_origin'], target: { namespace: 'android_app', package_name: 'com.deepcurrent.app', sha256_cert_fingerprints: ['REPLACE-WITH-PLAY-APP-SIGNING-SHA256'] } };
@@ -493,6 +495,7 @@ async function handleChat(req, res, user) {
   let sources = [];
   if (wantResearch) sources = await webSearch(text);
   const sysParts = [PERSONAS[personaKey]];
+  if (MODELS[modelKey]?.instruction) sysParts.push(MODELS[modelKey].instruction);
   if (mems.length) sysParts.push('Things to remember about this user:\n- ' + mems.join('\n- '));
   if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
   const messages = [{ role: 'system', content: sysParts.join('\n\n') },
@@ -611,7 +614,7 @@ const server = http.createServer(async (req, res) => {
 
     // PWA / public pages
     if (method === 'GET' && p === '/manifest.webmanifest') {
-      return sendJSON(res, 200, { name: 'Deep Current', short_name: 'Deep Current', description: 'AI chat with five honest models, memory, goals and Google integrations.', start_url: '/', display: 'standalone', background_color: '#06283f', theme_color: '#06283f', icons: [{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' }] });
+      return sendJSON(res, 200, { name: 'Deep Current', short_name: 'Deep Current', description: 'AI chat with five honest model presets (GPT-OSS 20B/120B), memory, goals and Google integrations.', start_url: '/', display: 'standalone', background_color: '#06283f', theme_color: '#06283f', icons: [{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' }] });
     }
     if (method === 'GET' && p === '/sw.js') return serveFile(res, path.join(PUBLIC_DIR, 'sw.js'));
     if (method === 'GET' && p === '/.well-known/assetlinks.json') return sendJSON(res, 200, [ASSETLINKS]);
@@ -637,7 +640,7 @@ const server = http.createServer(async (req, res) => {
       '/models': 'models.html',
     };
     if (method === 'GET' && SEO_PAGES[p]) return serveFile(res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
-    if (method === 'GET' && p === '/health') return sendJSON(res, 200, { ok: true });
+    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store'}); return res.end('ok'); }
 
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
     // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)
