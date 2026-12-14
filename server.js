@@ -54,7 +54,17 @@ CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, k
 CREATE TABLE IF NOT EXISTS usage (user_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day));
 CREATE TABLE IF NOT EXISTS deletion_requests (id TEXT PRIMARY KEY, email TEXT NOT NULL, reason TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS premium_claims (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, account_email TEXT, payment_email TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', stripe_session TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS referral_codes (user_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS referrals (referred_user_id TEXT PRIMARY KEY, referrer_user_id TEXT NOT NULL, code TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS referral_earnings (id TEXT PRIMARY KEY, referrer_user_id TEXT NOT NULL, referred_user_id TEXT NOT NULL, claim_id TEXT UNIQUE, sale_cents INTEGER NOT NULL, commission_cents INTEGER NOT NULL, commission_percent INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS referral_payouts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'requested', note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 `);
+// referral columns on older DBs
+for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT']]) {
+  const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(r=>r.name);
+  if (!cols.includes(c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`);
+}
+
 
 // Seed: legacy owner Premium ON (Don's real $4.99 test passed Dec 12, 2026;
 // Premium was on in the previous app). Stored as a setting, applied when the
@@ -149,6 +159,53 @@ function setCookie(res, sid) {
   res.setHeader('Set-Cookie', `dc_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000`);
 }
 function isOwner(user) { return !!user && Boolean(user.is_owner === 1 || (user.email && user.email.toLowerCase() === OWNER_EMAIL)); }
+// ---------- referral / affiliate (manual payout only, never auto-pay) ----------
+const REF_COMMISSION_PERCENT = () => { const v=getSetting('referral_commission_percent'); const n = v===null?NaN:Number(v); return Number.isFinite(n) && n >= 0 && n <= 90 ? n : 20; };
+const REF_MIN_PAYOUT_CENTS = () => { const v=getSetting('referral_min_payout_cents'); const n = v===null?NaN:Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n) : 2000; };
+function referralCodeFor(userId) {
+  let row = db.prepare('SELECT code FROM referral_codes WHERE user_id=?').get(userId);
+  if (row) return row.code;
+  for (let i=0;i<20;i++) {
+    const code = 'DC-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+    try { db.prepare('INSERT INTO referral_codes(user_id,code) VALUES(?,?)').run(userId, code); return code; } catch {}
+  }
+  throw new Error('code generation failed');
+}
+function attributeReferral(referred, rawCode) {
+  const code = String(rawCode || '').trim().toUpperCase().slice(0, 32);
+  if (!/^DC-[A-F0-9]{8}$/.test(code)) return { ok:false, reason:'invalid_code' };
+  const owner = db.prepare('SELECT user_id FROM referral_codes WHERE code=?').get(code);
+  if (!owner) return { ok:false, reason:'unknown_code' };
+  if (owner.user_id === referred.id) return { ok:false, reason:'self_referral' };
+  if (db.prepare('SELECT referred_user_id FROM referrals WHERE referred_user_id=?').get(referred.id)) return { ok:true, already:true };
+  // First-touch only, and only for accounts created in the last 30 days that
+  // have not already bought Premium — no retroactive attribution.
+  const ageMs = Date.now() - new Date(String(referred.created_at).replace(' ','T') + 'Z').getTime();
+  if (referred.premium || !(ageMs >= 0 && ageMs <= 30*86400000)) return { ok:false, reason:'not_eligible' };
+  db.prepare('INSERT INTO referrals(referred_user_id,referrer_user_id,code) VALUES(?,?,?)').run(referred.id, owner.user_id, code);
+  return { ok:true, attributed:true };
+}
+function recordReferralEarning(claim, saleCents) {
+  const ref = db.prepare('SELECT * FROM referrals WHERE referred_user_id=?').get(claim.user_id);
+  if (!ref || ref.referrer_user_id === claim.user_id) return null;
+  const pct = REF_COMMISSION_PERCENT();
+  const commission = Math.round(saleCents * pct / 100);
+  db.prepare("INSERT OR IGNORE INTO referral_earnings(id,referrer_user_id,referred_user_id,claim_id,sale_cents,commission_cents,commission_percent,status) VALUES(?,?,?,?,?,?,?,'pending')")
+    .run(uid(), ref.referrer_user_id, claim.user_id, claim.id, saleCents, commission, pct);
+  return commission;
+}
+function referralSummary(userId) {
+  const code = referralCodeFor(userId);
+  const signups = db.prepare('SELECT COUNT(*) n FROM referrals WHERE referrer_user_id=?').get(userId).n;
+  const sums = {};
+  for (const r of db.prepare('SELECT status, COALESCE(SUM(commission_cents),0) total, COUNT(*) n FROM referral_earnings WHERE referrer_user_id=? GROUP BY status').all(userId)) sums[r.status] = { cents: r.total, count: r.n };
+  const payouts = db.prepare('SELECT id,amount_cents,status,created_at,resolved_at FROM referral_payouts WHERE user_id=? ORDER BY created_at DESC LIMIT 20').all(userId);
+  const events = db.prepare('SELECT sale_cents,commission_cents,commission_percent,status,created_at FROM referral_earnings WHERE referrer_user_id=? ORDER BY created_at DESC LIMIT 50').all(userId);
+  return { code, link: PUBLIC_URL + '/r/' + code, commissionPercent: REF_COMMISSION_PERCENT(), minPayoutCents: REF_MIN_PAYOUT_CENTS(),
+    signups, pendingCents: sums.pending?.cents || 0, paidCents: sums.paid?.cents || 0, voidCents: sums.void?.cents || 0,
+    premiumSales: events.length, events, payouts, payoutMode: 'manual' };
+}
+
 
 // ---------- models & personas (honest names only) ----------
 const MODELS = {
@@ -522,6 +579,13 @@ function linkGoogleUser(user, profile, tok) {
     db.prepare('UPDATE memories SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE goals SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE tokens SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    // Carry first-touch referral attribution into the merged account (unless
+    // the Google account already has one, or it would become self-referral).
+    const anonRef = db.prepare('SELECT * FROM referrals WHERE referred_user_id=?').get(user.id);
+    if (anonRef && anonRef.referrer_user_id !== existing.id && !db.prepare('SELECT referred_user_id FROM referrals WHERE referred_user_id=?').get(existing.id))
+      db.prepare('UPDATE referrals SET referred_user_id=? WHERE referred_user_id=?').run(existing.id, user.id);
+    else db.prepare('DELETE FROM referrals WHERE referred_user_id=?').run(user.id);
+    db.prepare('DELETE FROM referral_codes WHERE user_id=?').run(user.id);
     db.prepare('DELETE FROM users WHERE id=?').run(user.id);
     target = existing;
   } else if (!existing) {
@@ -554,6 +618,14 @@ const server = http.createServer(async (req, res) => {
     if (method === 'GET' && (p === '/privacy' || p === '/terms' || p === '/delete-account')) {
       const f = p === '/privacy' ? 'privacy.html' : p === '/terms' ? 'terms.html' : 'delete-account.html';
       return serveFile(res, path.join(PUBLIC_DIR, f));
+    }
+    if (method === 'GET' && p === '/referral-terms') return serveFile(res, path.join(PUBLIC_DIR, 'referral-terms.html'));
+    if (method === 'GET' && p.startsWith('/r/')) {
+      const code = decodeURIComponent(p.slice(3)).trim().toUpperCase();
+      const known = /^DC-[A-F0-9]{8}$/.test(code) && db.prepare('SELECT code FROM referral_codes WHERE code=?').get(code);
+      const headers = { Location: '/?ref=' + encodeURIComponent(code) };
+      if (known) headers['Set-Cookie'] = `dc_ref=${encodeURIComponent(code)}; Path=/; SameSite=Lax; Max-Age=${30*86400}`;
+      res.writeHead(302, headers); return res.end();
     }
     // SEO / comparison landing pages (clean URLs; canonicals use these paths)
     const SEO_PAGES = {
@@ -903,6 +975,55 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { ok: true, key, message: 'Copy this key into TOKEN_ENCRYPTION_KEY in your environment now — it is shown only once here.' });
       }
 
+      if (method === 'POST' && p === '/api/referral/attribute') {
+        const b = await readBody(req);
+        const code = b.code || parseCookies(req).dc_ref;
+        return sendJSON(res, 200, attributeReferral(user, code));
+      }
+      if (method === 'GET' && p === '/api/referral/me') return sendJSON(res, 200, referralSummary(user.id));
+      if (method === 'POST' && p === '/api/referral/payout-request') {
+        if (!user.email) return sendJSON(res, 400, { error: 'Sign in with Google first so we know who to pay.' });
+        const sum = referralSummary(user.id);
+        const reserved = db.prepare("SELECT COALESCE(SUM(amount_cents),0) total FROM referral_payouts WHERE user_id=? AND status='requested'").get(user.id).total;
+        const available = sum.pendingCents - reserved;
+        if (available < sum.minPayoutCents) return sendJSON(res, 400, { error: `Minimum payout is $${(sum.minPayoutCents/100).toFixed(2)} pending. You have $${(Math.max(available,0)/100).toFixed(2)} available.` });
+        const id = uid();
+        db.prepare('INSERT INTO referral_payouts(id,user_id,amount_cents) VALUES(?,?,?)').run(id, user.id, available);
+        return sendJSON(res, 200, { ok:true, id, amountCents: available, status:'requested', message:'Payout requested. Payouts are reviewed and paid manually — never automatically.' });
+      }
+      if (method === 'GET' && p === '/api/owner/referrals') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        return sendJSON(res, 200, {
+          commissionPercent: REF_COMMISSION_PERCENT(), minPayoutCents: REF_MIN_PAYOUT_CENTS(),
+          payouts: db.prepare("SELECT rp.id,rp.amount_cents,rp.status,rp.created_at,u.email FROM referral_payouts rp JOIN users u ON u.id=rp.user_id WHERE rp.status='requested' ORDER BY rp.created_at ASC").all(),
+          pendingByReferrer: db.prepare("SELECT u.email, SUM(e.commission_cents) pending_cents, COUNT(*) sales FROM referral_earnings e JOIN users u ON u.id=e.referrer_user_id WHERE e.status='pending' GROUP BY e.referrer_user_id ORDER BY pending_cents DESC").all(),
+        });
+      }
+      if (method === 'POST' && p === '/api/owner/referral-config') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const b = await readBody(req);
+        if (b.commissionPercent !== undefined) { const n = Number(b.commissionPercent); if (!(n>=0 && n<=90)) return sendJSON(res,400,{error:'Commission must be 0-90%.'}); setSetting('referral_commission_percent', n); }
+        if (b.minPayoutCents !== undefined) { const n = Math.round(Number(b.minPayoutCents)); if (!(n>0)) return sendJSON(res,400,{error:'Minimum payout must be positive.'}); setSetting('referral_min_payout_cents', n); }
+        return sendJSON(res, 200, { ok:true, commissionPercent: REF_COMMISSION_PERCENT(), minPayoutCents: REF_MIN_PAYOUT_CENTS() });
+      }
+      if (method === 'POST' && p === '/api/owner/referral-payouts/resolve') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const b = await readBody(req);
+        const payout = db.prepare('SELECT * FROM referral_payouts WHERE id=?').get(String(b.id || ''));
+        if (!payout || payout.status !== 'requested') return sendJSON(res, 404, { error: 'Open payout request not found.' });
+        if (b.paid) {
+          // Mark oldest pending earnings paid up to the requested amount.
+          let remaining = payout.amount_cents;
+          for (const e of db.prepare("SELECT * FROM referral_earnings WHERE referrer_user_id=? AND status='pending' ORDER BY created_at ASC").all(payout.user_id)) {
+            if (remaining <= 0) break;
+            if (e.commission_cents <= remaining) { db.prepare("UPDATE referral_earnings SET status='paid', resolved_at=datetime('now') WHERE id=?").run(e.id); remaining -= e.commission_cents; }
+          }
+          db.prepare("UPDATE referral_payouts SET status='paid', note=?, resolved_at=datetime('now') WHERE id=?").run(String(b.note||'Paid manually by owner').slice(0,300), payout.id);
+        } else {
+          db.prepare("UPDATE referral_payouts SET status='rejected', note=?, resolved_at=datetime('now') WHERE id=?").run(String(b.note||'Rejected by owner').slice(0,300), payout.id);
+        }
+        return sendJSON(res, 200, { ok:true, status: b.paid ? 'paid' : 'rejected' });
+      }
       if (method === 'POST' && p === '/api/premium/claim') {
         const b = await readBody(req);
         const payEmail = String(b.paymentEmail || user.email || '').trim().toLowerCase();
@@ -920,27 +1041,32 @@ const server = http.createServer(async (req, res) => {
               const hit = list.find(x => x.client_reference_id === user.id && x.payment_status === 'paid' && x.currency === 'usd' && [499, 4999].includes(x.amount_total));
               if (hit) {
                 db.prepare('UPDATE users SET premium=1 WHERE id=?').run(user.id);
-                db.prepare("INSERT INTO premium_claims(id,user_id,account_email,payment_email,status,stripe_session,resolved_at) VALUES(?,?,?,?, 'approved',?,datetime('now'))").run(uid(), user.id, user.email || null, payEmail, hit.id);
+                const claimId = uid();
+                const refRow = db.prepare('SELECT * FROM referrals WHERE referred_user_id=?').get(user.id);
+                db.prepare("INSERT INTO premium_claims(id,user_id,account_email,payment_email,status,stripe_session,resolved_at,amount_cents,referrer_user_id,referral_code) VALUES(?,?,?,?, 'approved',?,datetime('now'),?,?,?)").run(claimId, user.id, user.email || null, payEmail, hit.id, hit.amount_total, refRow?.referrer_user_id || null, refRow?.code || null);
+                recordReferralEarning({ id: claimId, user_id: user.id }, hit.amount_total);
                 return sendJSON(res, 200, { ok: true, premium: true, message: 'Payment confirmed — Premium is now active. Enjoy!' });
               }
             }
           } catch {}
         }
         const existing = db.prepare("SELECT id FROM premium_claims WHERE user_id=? AND status='pending'").get(user.id);
-        if (!existing) db.prepare('INSERT INTO premium_claims(id,user_id,account_email,payment_email) VALUES(?,?,?,?)').run(uid(), user.id, user.email || null, payEmail);
+        if (!existing) { const refRow = db.prepare('SELECT * FROM referrals WHERE referred_user_id=?').get(user.id);
+          db.prepare('INSERT INTO premium_claims(id,user_id,account_email,payment_email,referrer_user_id,referral_code) VALUES(?,?,?,?,?,?)').run(uid(), user.id, user.email || null, payEmail, refRow?.referrer_user_id || null, refRow?.code || null); }
         return sendJSON(res, 200, { ok: true, premium: false, pending: true, message: 'Claim received. Premium activates once the payment is confirmed in Stripe (usually within a day). Keep this account signed in with the same Google account.' });
       }
       if (method === 'GET' && p === '/api/owner/premium-claims') {
         if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
-        return sendJSON(res, 200, { claims: db.prepare("SELECT id,account_email,payment_email,status,created_at FROM premium_claims WHERE status='pending' ORDER BY created_at ASC").all() });
+        return sendJSON(res, 200, { claims: db.prepare("SELECT id,account_email,payment_email,status,created_at,referral_code FROM premium_claims WHERE status='pending' ORDER BY created_at ASC").all() });
       }
       if (method === 'POST' && p === '/api/owner/premium-claims/resolve') {
         if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
         const b = await readBody(req);
         const claim = db.prepare('SELECT * FROM premium_claims WHERE id=?').get(String(b.id || ''));
         if (!claim) return sendJSON(res, 404, { error: 'Claim not found.' });
-        if (b.approve) db.prepare('UPDATE users SET premium=1 WHERE id=?').run(claim.user_id);
-        db.prepare("UPDATE premium_claims SET status=?, resolved_at=datetime('now') WHERE id=?").run(b.approve ? 'approved' : 'rejected', claim.id);
+        const amount = [499, 4999].includes(Number(b.amountCents)) ? Number(b.amountCents) : 499;
+        if (b.approve) { db.prepare('UPDATE users SET premium=1 WHERE id=?').run(claim.user_id); recordReferralEarning(claim, amount); }
+        db.prepare("UPDATE premium_claims SET status=?, amount_cents=?, resolved_at=datetime('now') WHERE id=?").run(b.approve ? 'approved' : 'rejected', b.approve ? amount : claim.amount_cents, claim.id);
         return sendJSON(res, 200, { ok: true, status: b.approve ? 'approved' : 'rejected' });
       }
       if (method === 'POST' && p === '/api/account/set-premium') {
@@ -963,6 +1089,10 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);
         db.prepare('DELETE FROM usage WHERE user_id=?').run(id);
         db.prepare('DELETE FROM premium_claims WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM referral_earnings WHERE referrer_user_id=? OR referred_user_id=?').run(id, id);
+        db.prepare('DELETE FROM referral_payouts WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM referrals WHERE referred_user_id=? OR referrer_user_id=?').run(id, id);
+        db.prepare('DELETE FROM referral_codes WHERE user_id=?').run(id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
         db.prepare('DELETE FROM users WHERE id=?').run(id);
         res.setHeader('Set-Cookie', 'dc_session=; HttpOnly; Path=/; Max-Age=0');

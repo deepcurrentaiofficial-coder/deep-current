@@ -699,10 +699,24 @@ async function renderAccount(v) {
   v.innerHTML = `<div class="panel"><h2>Account</h2>
     <p>${a.name ? esc(a.name) + '<br>' : ''}${a.email ? esc(a.email) + '<br>' : 'Not signed in with Google yet.'}<span class="muted">${a.premium ? 'Premium' : 'Free'} · ${a.usedToday}/${a.freePerDay} messages today</span></p>
     <div class="row">${a.googleLinked ? '<span class="tag">Google connected</span>' : '<button id="accSignin">Sign in with Google</button>'}<a href="/privacy" target="_blank">Privacy Policy</a><a href="/terms" target="_blank">Terms</a><a href="/delete-account">Delete my account</a></div></div>
+    <div id="referralPanel"></div>
     <div id="ownerPanel"></div>
     <div class="panel"><h3>Delete my account</h3><p class="muted">Deleting your account removes your chats, memories, goals and connected-app tokens. Premium billing is cancelled separately (Google Play or Stripe) — deletion does not cancel it by itself.</p><button class="danger" id="delBtn">Delete my account</button></div>`;
   const s = $('#accSignin');
   if (s) s.onclick = signInGoogle;
+  (async () => { try {
+    const r = await api('/api/referral/me'); const box = $('#referralPanel'); if (!box) return;
+    const money = c => '$' + (c/100).toFixed(2);
+    box.innerHTML = `<div class="panel"><h3>Refer &amp; earn</h3>
+      <p class="muted">Share your link. When someone you referred buys Premium and the payment is confirmed, you earn ${r.commissionPercent}% as pending earnings. Payouts are reviewed and paid manually (minimum ${money(r.minPayoutCents)}) — never automatically. <a href="/referral-terms" target="_blank">Referral terms (draft)</a></p>
+      <div class="row"><input id="refLink" readonly value="${esc(r.link)}" style="max-width:340px"><button id="refCopy">Copy link</button></div>
+      <p>Code <b>${esc(r.code)}</b> · Signups: <b>${r.signups}</b> · Premium sales: <b>${r.premiumSales}</b><br>
+      Pending earnings: <b>${money(r.pendingCents)}</b> · Paid: <b>${money(r.paidCents)}</b></p>
+      ${r.events.length ? '<p class="muted">' + r.events.map(e => `${esc(e.created_at)} — sale ${money(e.sale_cents)}, you earn ${money(e.commission_cents)} (${e.commission_percent}%) · ${esc(e.status)}`).join('<br>') + '</p>' : '<p class="muted">No referred Premium sales yet.</p>'}
+      <div class="row"><button id="refPayout">Request payout</button></div><p class="muted" id="refMsg"></p></div>`;
+    $('#refCopy').onclick = async () => { try { await navigator.clipboard.writeText(r.link); $('#refMsg').textContent = 'Link copied.'; } catch { $('#refLink').select(); } };
+    $('#refPayout').onclick = async () => { try { const out = await api('/api/referral/payout-request', { method: 'POST', body: '{}' }); $('#refMsg').textContent = out.message; } catch (e) { $('#refMsg').textContent = e.message; } };
+  } catch {} })();
   $('#delBtn').onclick = async () => {
     if (!confirm('Delete your Deep Current account and all its chats, memories, goals and tokens? This cannot be undone. Premium billing must be cancelled separately.')) return;
     await api('/api/account/delete', { method: 'POST', body: '{}' });
@@ -726,7 +740,7 @@ async function renderAccount(v) {
       <p class="muted" id="ocMsg">Token key set: ${cfg.tokenKeySet ? 'yes' : 'no'}</p>
       <h4>Set Premium for an account</h4><p class="muted">Use only after a Stripe payment is confirmed in Stripe.</p>
       <div class="row"><input id="premEmail" placeholder="email@example.com" style="max-width:260px"><button id="premOn">Set Premium ON</button><button id="premOff" class="ghost">Set Premium OFF</button></div>
-      <p class="muted" id="premMsg"></p></div>`;
+      <p class="muted" id="premMsg"></p><div id="claimsBox"></div><div id="ownerReferrals"></div></div>`;
     $('#ocSave').onclick = async () => {
       const body = { googleClientId: $('#ocId').value, googleRedirectUri: $('#ocRedirect').value };
       if ($('#ocSecret').value) body.googleClientSecret = $('#ocSecret').value;
@@ -745,7 +759,13 @@ async function renderAccount(v) {
     };
     $('#premOn').onclick = async () => { const r = await api('/api/account/set-premium', { method: 'POST', body: JSON.stringify({ email: $('#premEmail').value, premium: true }) }); $('#premMsg').textContent = 'Premium ON for ' + r.email; };
     $('#premOff').onclick = async () => { const r = await api('/api/account/set-premium', { method: 'POST', body: JSON.stringify({ email: $('#premEmail').value, premium: false }) }); $('#premMsg').textContent = 'Premium OFF for ' + r.email; };
-    (async () => { try { const { claims } = await api('/api/owner/premium-claims'); const box = $('#claimsBox'); if (!box) return; box.innerHTML = claims.length ? '<h4>Pending Premium claims — check Stripe, then approve</h4>' + claims.map(c => `<div class="row"><span>${esc(c.payment_email)} → account ${esc(c.account_email || '(no email)')} · ${esc(c.created_at)}</span><button data-claim="${c.id}">Approve</button></div>`).join('') : '<p class="muted">No pending Premium claims.</p>'; box.querySelectorAll('[data-claim]').forEach(btn => btn.onclick = async () => { await api('/api/owner/premium-claims/resolve', { method: 'POST', body: JSON.stringify({ id: btn.dataset.claim, approve: true }) }); btn.textContent = 'Approved ✓'; btn.disabled = true; }); } catch {} })();
+    (async () => { try { const { claims } = await api('/api/owner/premium-claims'); const box = $('#claimsBox'); if (!box) return; box.innerHTML = claims.length ? '<h4>Pending Premium claims — check Stripe, then approve</h4>' + claims.map(c => `<div class="row"><span>${esc(c.payment_email)} → account ${esc(c.account_email || '(no email)')}${c.referral_code ? ' · referred ' + esc(c.referral_code) : ''} · ${esc(c.created_at)}</span><select data-amt="${c.id}"><option value="499">$4.99</option><option value="4999">$49.99</option></select><button data-claim="${c.id}">Approve</button></div>`).join('') : '<p class="muted">No pending Premium claims.</p>'; box.querySelectorAll('[data-claim]').forEach(btn => btn.onclick = async () => { const amt = box.querySelector(`[data-amt="${btn.dataset.claim}"]`); await api('/api/owner/premium-claims/resolve', { method: 'POST', body: JSON.stringify({ id: btn.dataset.claim, approve: true, amountCents: Number(amt && amt.value) }) }); btn.textContent = 'Approved ✓'; btn.disabled = true; }); } catch {} })();
+    (async () => { try { const r = await api('/api/owner/referrals'); const box = $('#ownerReferrals'); if (!box) return;
+      box.innerHTML = `<h4>Referral payouts (manual only — no auto-pay)</h4><p class="muted">Commission ${r.commissionPercent}% · minimum $${(r.minPayoutCents/100).toFixed(2)}. Pending by referrer: ${r.pendingByReferrer.length ? r.pendingByReferrer.map(x => esc(x.email || '(no email)') + ' $' + (x.pending_cents/100).toFixed(2) + ' (' + x.sales + ' sales)').join(', ') : 'none'}.</p>` +
+        (r.payouts.length ? r.payouts.map(x => `<div class="row"><span>${esc(x.email || '(no email)')} requests $${(x.amount_cents/100).toFixed(2)} · ${esc(x.created_at)}</span><button data-pay="${x.id}">Mark paid (after paying manually)</button><button class="ghost" data-reject="${x.id}">Reject</button></div>`).join('') : '<p class="muted">No payout requests.</p>');
+      box.querySelectorAll('[data-pay]').forEach(b => b.onclick = async () => { if (!confirm('Only mark paid after you have actually paid them manually. Continue?')) return; await api('/api/owner/referral-payouts/resolve', { method: 'POST', body: JSON.stringify({ id: b.dataset.pay, paid: true }) }); b.textContent = 'Paid ✓'; b.disabled = true; });
+      box.querySelectorAll('[data-reject]').forEach(b => b.onclick = async () => { await api('/api/owner/referral-payouts/resolve', { method: 'POST', body: JSON.stringify({ id: b.dataset.reject, paid: false }) }); b.textContent = 'Rejected'; b.disabled = true; });
+    } catch {} })();
   }
 }
 async function signInGoogle() {
@@ -839,6 +859,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
       alert('Signed in as ' + (r.email || 'Google user') + '.');
     } catch (e) { history.replaceState({}, '', '/'); alert('Google sign-in failed: ' + e.message); }
   }
+  if (q.get('ref')) { try { await api('/api/referral/attribute', { method: 'POST', body: JSON.stringify({ code: q.get('ref') }) }); } catch {} history.replaceState({}, '', '/'); }
   if (q.get('signed_in')) { history.replaceState({}, '', '/'); }
   if (q.get('auth_error')) { alert(q.get('auth_error')); history.replaceState({}, '', '/'); }
   await refreshAccount();
