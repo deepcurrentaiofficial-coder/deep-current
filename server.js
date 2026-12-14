@@ -371,7 +371,7 @@ function connectedProviders(userId) {
 
 // ---------- static ----------
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
 function serveFile(res, file, code = 200) {
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
   res.writeHead(code, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
@@ -555,6 +555,16 @@ const server = http.createServer(async (req, res) => {
       const f = p === '/privacy' ? 'privacy.html' : p === '/terms' ? 'terms.html' : 'delete-account.html';
       return serveFile(res, path.join(PUBLIC_DIR, f));
     }
+    // SEO / comparison landing pages (clean URLs; canonicals use these paths)
+    const SEO_PAGES = {
+      '/compare-ai-chat-apps': 'compare-ai-chat-apps.html',
+      '/affordable-ai-assistant': 'affordable-ai-assistant.html',
+      '/ai-assistant-with-memory': 'ai-assistant-with-memory.html',
+      '/ai-email-calendar-assistant': 'ai-email-calendar-assistant.html',
+      '/pricing': 'pricing.html',
+      '/models': 'models.html',
+    };
+    if (method === 'GET' && SEO_PAGES[p]) return serveFile(res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
     if (method === 'GET' && p === '/health') return sendJSON(res, 200, { ok: true });
 
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
