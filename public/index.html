@@ -15,7 +15,7 @@
 <meta name="twitter:card" content="summary">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png">
-<link rel="stylesheet" href="/style.css?v=honesty1">
+<link rel="stylesheet" href="/style.css?v=conv1">
 </head>
 <body>
 <div id="app">
@@ -47,7 +47,17 @@
     </header>
     <section id="view-chat">
       <div id="followups"></div>
-      <div id="messages"></div>
+      <div id="messages"><div id="welcome" class="welcome">
+        <b>Try Deep Current free — 15 messages a day, no signup needed.</b>
+        <p class="muted">Chat right away. Sign in with Google to keep your chats, memory and Premium on your account. Premium is $4.99/month and removes the daily limit.</p>
+        <div class="row">
+          <button class="ghost" data-starter="Help me plan my day">Help me plan my day</button>
+          <button class="ghost" data-starter="Write a short, friendly email for me">Write an email</button>
+          <button class="ghost" data-starter="Explain something complicated in simple terms">Explain it simply</button>
+          <button id="welcomeSignin">Sign in with Google</button>
+          <button class="ghost" data-upgrade="1">Premium $4.99/mo</button>
+        </div>
+      </div></div>
       <div class="controls">
         <select id="model" aria-label="Model">
           <option value="auto">Current Auto</option>
@@ -89,6 +99,6 @@
   </main>
 </div>
 <footer style="text-align:center;padding:14px" class="muted"><a href="/compare-ai-chat-apps">Compare AI chat apps</a> · <a href="/pricing">Pricing</a> · <a href="/models">Models</a> · <a href="/ai-assistant-with-memory">Memory</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Use</a> · <a href="/delete-account">Delete my account</a> · Deep Current — five model presets, one $4.99 subscription</footer>
-<script src="/app.js?v=honesty1"></script>
+<script src="/app.js?v=conv1"></script>
 </body>
 </html>

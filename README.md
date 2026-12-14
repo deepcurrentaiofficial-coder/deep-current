@@ -23,7 +23,7 @@ Optional env (copy `.env.example` to `.env` — the server reads real environmen
 ## Features
 
 - Muse-style clean chat, dark navy `#06283f` + teal, Ripple water avatar top-centre.
-- Five honest models — Current Auto, Fast GPT-OSS 20B, Deep, Write Mistral Nemo, Gemma 4 31B. Nothing is ever labelled GPT-5 / Claude / Gemini / Muse Spark. Six personas with distinct system prompts.
+- Five honest GPT-OSS presets — Current Auto, Fast GPT-OSS 20B, Deep GPT-OSS 120B, Write GPT-OSS 120B, Everyday GPT-OSS 20B. Nothing is ever labelled GPT-5 / Claude / Gemini / Muse Spark. Six personas with distinct system prompts.
 - Chat: Groq server-side first (model order gpt-oss-120b → gpt-oss-20b, browser User-Agent to beat Cloudflare 403 error 1010), silent free fallback to Pollinations (`text.pollinations.ai/openai`, model `openai`). SSE streaming. 15 free messages/day per user (America/New_York day), counted **only on success**. On total failure the only reply is "Sorry, try again in a moment."
 - Conversations + per-user Memory (user-edited facts, included in chat context).
 - Premium: per-account flag, default off. **Web** shows four Stripe links: monthly $4.99, yearly $49.99, one-time $4.99, one-time $49.99. **Play build** (`?platform=play`, `android-app://` referrer, or Android + Digital Goods API) shows ONLY Google Play Billing products `deep_current_premium_monthly` / `deep_current_premium_yearly` + Restore Purchases, with full paywall disclosures and zero Stripe links. Never both on one screen. Premium is set by the owner in Account after a Stripe payment is confirmed in Stripe.
