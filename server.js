@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS tokens (user_id TEXT NOT NULL, provider TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS usage (user_id TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day));
 CREATE TABLE IF NOT EXISTS deletion_requests (id TEXT PRIMARY KEY, email TEXT NOT NULL, reason TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS premium_claims (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, account_email TEXT, payment_email TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', stripe_session TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 `);
 
 // Seed: legacy owner Premium ON (Don's real $4.99 test passed Dec 12, 2026;
@@ -891,6 +892,47 @@ const server = http.createServer(async (req, res) => {
         setSetting('token_encryption_key', key);
         return sendJSON(res, 200, { ok: true, key, message: 'Copy this key into TOKEN_ENCRYPTION_KEY in your environment now — it is shown only once here.' });
       }
+
+      if (method === 'POST' && p === '/api/premium/claim') {
+        const b = await readBody(req);
+        const payEmail = String(b.paymentEmail || user.email || '').trim().toLowerCase();
+        if (!payEmail.includes('@')) return sendJSON(res, 400, { error: 'Enter the email you used at Stripe checkout.' });
+        if (user.premium) return sendJSON(res, 200, { ok: true, premium: true, message: 'Premium is already active on this account.' });
+        // Auto-verify ONLY when Stripe session carries this account's
+        // client_reference_id (set on the payment link) — email alone is
+        // never enough to auto-unlock (anyone could type someone's email).
+        const sec = getSetting('stripe_secret_enc') ? decryptText(getSetting('stripe_secret_enc')) : process.env.STRIPE_SECRET_KEY;
+        if (sec) {
+          try {
+            const r = await fetchTimeout('https://api.stripe.com/v1/checkout/sessions?limit=100', { headers: { 'Authorization': 'Basic ' + Buffer.from(sec + ':').toString('base64'), 'User-Agent': UA } }, 30000);
+            if (r.ok) {
+              const list = (await r.json()).data || [];
+              const hit = list.find(x => x.client_reference_id === user.id && x.payment_status === 'paid' && x.currency === 'usd' && [499, 4999].includes(x.amount_total));
+              if (hit) {
+                db.prepare('UPDATE users SET premium=1 WHERE id=?').run(user.id);
+                db.prepare("INSERT INTO premium_claims(id,user_id,account_email,payment_email,status,stripe_session,resolved_at) VALUES(?,?,?,?, 'approved',?,datetime('now'))").run(uid(), user.id, user.email || null, payEmail, hit.id);
+                return sendJSON(res, 200, { ok: true, premium: true, message: 'Payment confirmed — Premium is now active. Enjoy!' });
+              }
+            }
+          } catch {}
+        }
+        const existing = db.prepare("SELECT id FROM premium_claims WHERE user_id=? AND status='pending'").get(user.id);
+        if (!existing) db.prepare('INSERT INTO premium_claims(id,user_id,account_email,payment_email) VALUES(?,?,?,?)').run(uid(), user.id, user.email || null, payEmail);
+        return sendJSON(res, 200, { ok: true, premium: false, pending: true, message: 'Claim received. Premium activates once the payment is confirmed in Stripe (usually within a day). Keep this account signed in with the same Google account.' });
+      }
+      if (method === 'GET' && p === '/api/owner/premium-claims') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        return sendJSON(res, 200, { claims: db.prepare("SELECT id,account_email,payment_email,status,created_at FROM premium_claims WHERE status='pending' ORDER BY created_at ASC").all() });
+      }
+      if (method === 'POST' && p === '/api/owner/premium-claims/resolve') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const b = await readBody(req);
+        const claim = db.prepare('SELECT * FROM premium_claims WHERE id=?').get(String(b.id || ''));
+        if (!claim) return sendJSON(res, 404, { error: 'Claim not found.' });
+        if (b.approve) db.prepare('UPDATE users SET premium=1 WHERE id=?').run(claim.user_id);
+        db.prepare("UPDATE premium_claims SET status=?, resolved_at=datetime('now') WHERE id=?").run(b.approve ? 'approved' : 'rejected', claim.id);
+        return sendJSON(res, 200, { ok: true, status: b.approve ? 'approved' : 'rejected' });
+      }
       if (method === 'POST' && p === '/api/account/set-premium') {
         if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only. Premium is set by the owner after a Stripe payment is confirmed in Stripe.' });
         const b = await readBody(req);
@@ -910,6 +952,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM reports WHERE user_id=?').run(id);
         db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);
         db.prepare('DELETE FROM usage WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM premium_claims WHERE user_id=?').run(id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
         db.prepare('DELETE FROM users WHERE id=?').run(id);
         res.setHeader('Set-Cookie', 'dc_session=; HttpOnly; Path=/; Max-Age=0');

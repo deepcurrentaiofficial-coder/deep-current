@@ -139,16 +139,17 @@ async function send(retryText, retried) {
   return full;
 }
 // ---------- Voice call (like Muse: talk, Ripple answers out loud, keep going) ----------
-let callMode = false, callRecog = null, callMuted = false, callBusy = false, callEmptyTurns = 0;
+let callMode = false, callRecog = null, callMuted = false, callBusy = false, callEmptyTurns = 0, callSpeaking = false, recogActive = false, callWatchdog = null;
 function setCallStatus(t) { const el = $('#callStatus'); if (el) el.textContent = t; }
 function setCallTranscript(t) { const el = $('#callTranscript'); if (el) el.textContent = t; }
 function speakCallReply(text) {
   if (!text) return;
+  callSpeaking = true;
   const panel = $('#callPanel'); if (panel) panel.dataset.speaking = '1';
   setCallStatus('Ripple is speaking…'); setRipple('speaking');
   let restarted = false;
   const restart = () => {
-    if (restarted) return; restarted = true;
+    if (restarted) return; restarted = true; callSpeaking = false;
     if (panel) panel.dataset.speaking = '0';
     if (callMode) { setCallStatus('Listening… speak now'); setRipple('listening'); startCallListening(); }
     else setRipple('idle');
@@ -157,8 +158,8 @@ function speakCallReply(text) {
   // Safety net: some browsers never report that the voice finished, which
   // used to leave the call stuck and deaf after the first reply. Restart
   // listening anyway once the reply should have finished playing.
-  const estMs = Math.min(30000, Math.max(4000, text.length * 90));
-  setTimeout(restart, estMs);
+  const estMs = Math.min(45000, Math.max(6000, text.length * 140));
+  setTimeout(() => { if (!restarted && callSpeaking) restart(); }, estMs);
 }
 function startListening() {
   if (!callMode || callMuted || callBusy) return;
@@ -195,16 +196,18 @@ function startListening() {
     setTimeout(startListening, 800);
   };
   rec.onend = () => {
+    if (callRecog === rec) recogActive = false;
     if (callRecog !== rec) return; // stale session — do not kill the new one
     if (!callMode || callBusy) return;
-    if ('speechSynthesis' in window && speechSynthesis.speaking) { setTimeout(startListening, 2000); return; }
+    if (callSpeaking || ('speechSynthesis' in window && speechSynthesis.speaking)) { setTimeout(startListening, 2000); return; }
     callEmptyTurns++;
     // Built-in listening kept ending with nothing heard — it is not picking
     // up the mic in this browser. Switch to the recording path instead.
     if (callEmptyTurns >= 3) { callEmptyTurns = 0; setCallStatus('Built-in listening is not hearing you — switching to recording…'); setTimeout(() => { if (callMode) startCallRecorder(); }, 500); return; }
     setTimeout(startListening, 400);
   };
-  try { rec.start(); setCallStatus('Listening… speak now'); setRipple('listening'); } catch { setCallStatus('Listening did not start — tap Start talking to try again.'); setTimeout(() => { if (callMode && !callBusy && !callMuted) startListening(); }, 1200); }
+  rec.onstart = () => { recogActive = true; };
+  try { rec.start(); recogActive = true; setCallStatus('Listening… speak now'); setRipple('listening'); } catch { setCallStatus('Listening did not start — tap Start talking to try again.'); setTimeout(() => { if (callMode && !callBusy && !callMuted) startListening(); }, 1200); }
 }
 // Call listening via recording + Whisper, for browsers whose built-in speech
 // recognition fails or does not exist (in-app browsers, WebViews).
@@ -269,9 +272,16 @@ function startCall() {
   $('#callPanel').hidden = false; $('#callBtn').textContent = '🎙️ In call…';
   setCallStatus('Voice call started — tap Start talking, then speak');
   setRipple('waking');
+  if (callWatchdog) clearInterval(callWatchdog);
+  // Watchdog: if a listening session silently dies (the second-turn deaf
+  // bug), restart it. Never while Ripple is speaking/thinking/muted.
+  callWatchdog = setInterval(() => {
+    if (callMode && !callBusy && !callMuted && !callSpeaking && !recogActive && !callRecorder) startCallListening();
+  }, 2500);
 }
 function endCall() {
-  callMode = false;
+  callMode = false; callSpeaking = false; recogActive = false;
+  if (callWatchdog) { clearInterval(callWatchdog); callWatchdog = null; }
   try { const cp = $('#callPanel'); if (cp) cp.hidden = true; } catch {}
   try { const cb = $('#callBtn'); if (cb) cb.textContent = '🎙️ Call'; } catch {}
   try { if (callRecog) callRecog.stop(); } catch {}
@@ -667,16 +677,22 @@ function renderUpgrade(v) {
     };
     return;
   }
-  // Web: the four Stripe links, exactly as specified.
+  // Web: the four Stripe links, bound to this account via
+  // client_reference_id so a payment can be matched back to the payer.
+  const link = (u) => u + '?client_reference_id=' + encodeURIComponent(a.id || '') + (a.email ? '&prefilled_email=' + encodeURIComponent(a.email) : '');
   v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
     <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out. ${a.premium ? '<span class="tag">Premium active</span>' : 'Free plan: 15 messages/day.'}</p>
     <div class="paywall">
-      <div class="plan"><b>$4.99 / month</b><p class="muted">Monthly subscription — renews monthly until cancelled.</p><a href="${STRIPE_LINKS.monthly}" target="_blank" rel="noopener">Subscribe — $4.99/mo</a></div>
-      <div class="plan"><b>$49.99 / year</b><p class="muted">Yearly subscription — renews yearly until cancelled.</p><a href="${STRIPE_LINKS.yearly}" target="_blank" rel="noopener">Subscribe — $49.99/yr</a></div>
-      <div class="plan"><b>$4.99 once</b><p class="muted">One-time payment — Premium unlocked, no renewal.</p><a href="${STRIPE_LINKS.once499}" target="_blank" rel="noopener">Pay $4.99 once</a></div>
-      <div class="plan"><b>$49.99 once</b><p class="muted">One-time payment — Premium unlocked, no renewal.</p><a href="${STRIPE_LINKS.once4999}" target="_blank" rel="noopener">Pay $49.99 once</a></div>
+      <div class="plan"><b>$4.99 / month</b><p class="muted">Monthly subscription — renews monthly until cancelled.</p><a href="${link(STRIPE_LINKS.monthly)}" target="_blank" rel="noopener">Subscribe — $4.99/mo</a></div>
+      <div class="plan"><b>$49.99 / year</b><p class="muted">Yearly subscription — renews yearly until cancelled.</p><a href="${link(STRIPE_LINKS.yearly)}" target="_blank" rel="noopener">Subscribe — $49.99/yr</a></div>
+      <div class="plan"><b>$4.99 once</b><p class="muted">One-time payment — Premium unlocked, no renewal.</p><a href="${link(STRIPE_LINKS.once499)}" target="_blank" rel="noopener">Pay $4.99 once</a></div>
+      <div class="plan"><b>$49.99 once</b><p class="muted">One-time payment — Premium unlocked, no renewal.</p><a href="${link(STRIPE_LINKS.once4999)}" target="_blank" rel="noopener">Pay $49.99 once</a></div>
     </div>
-    <p class="muted">Payments are processed by Stripe — we never see or store your card number. After paying, Premium is activated on your account by the owner once the payment is confirmed in Stripe. Cancel a subscription in Stripe / your Stripe customer portal.</p></div>`;
+    <p class="muted">Payments are processed by Stripe — we never see or store your card number. Pay with the same email as this account if you can. After paying, tap Activate below — Premium turns on once the payment is confirmed in Stripe. Cancel a subscription in Stripe / your Stripe customer portal.</p>
+    <h3>Already paid?</h3><p class="muted">Enter the email you used at Stripe checkout, then activate.</p>
+    <div class="row"><input id="claimEmail" placeholder="email used at checkout" value="${a.email ? esc(a.email) : ''}" style="max-width:280px"><button id="claimBtn">Activate Premium</button></div>
+    <p class="muted" id="claimMsg"></p></div>`;
+  const cb = $('#claimBtn'); if (cb) cb.onclick = async () => { $('#claimMsg').textContent = 'Checking…'; try { const r = await api('/api/premium/claim', { method: 'POST', body: JSON.stringify({ paymentEmail: $('#claimEmail').value }) }); $('#claimMsg').textContent = r.message || 'Done.'; if (r.premium) setTimeout(() => renderUpgrade(v), 1200); } catch (e) { $('#claimMsg').textContent = e.message || 'Could not check — try again.'; } };
 }
 async function renderAccount(v) {
   const a = state.account;
@@ -729,6 +745,7 @@ async function renderAccount(v) {
     };
     $('#premOn').onclick = async () => { const r = await api('/api/account/set-premium', { method: 'POST', body: JSON.stringify({ email: $('#premEmail').value, premium: true }) }); $('#premMsg').textContent = 'Premium ON for ' + r.email; };
     $('#premOff').onclick = async () => { const r = await api('/api/account/set-premium', { method: 'POST', body: JSON.stringify({ email: $('#premEmail').value, premium: false }) }); $('#premMsg').textContent = 'Premium OFF for ' + r.email; };
+    (async () => { try { const { claims } = await api('/api/owner/premium-claims'); const box = $('#claimsBox'); if (!box) return; box.innerHTML = claims.length ? '<h4>Pending Premium claims — check Stripe, then approve</h4>' + claims.map(c => `<div class="row"><span>${esc(c.payment_email)} → account ${esc(c.account_email || '(no email)')} · ${esc(c.created_at)}</span><button data-claim="${c.id}">Approve</button></div>`).join('') : '<p class="muted">No pending Premium claims.</p>'; box.querySelectorAll('[data-claim]').forEach(btn => btn.onclick = async () => { await api('/api/owner/premium-claims/resolve', { method: 'POST', body: JSON.stringify({ id: btn.dataset.claim, approve: true }) }); btn.textContent = 'Approved ✓'; btn.disabled = true; }); } catch {} })();
   }
 }
 async function signInGoogle() {
