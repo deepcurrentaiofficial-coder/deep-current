@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS premium_claims (id TEXT PRIMARY KEY, user_id TEXT NOT
 CREATE TABLE IF NOT EXISTS referral_codes (user_id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS referrals (referred_user_id TEXT PRIMARY KEY, referrer_user_id TEXT NOT NULL, code TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS referral_earnings (id TEXT PRIMARY KEY, referrer_user_id TEXT NOT NULL, referred_user_id TEXT NOT NULL, claim_id TEXT UNIQUE, sale_cents INTEGER NOT NULL, commission_cents INTEGER NOT NULL, commission_percent INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS site_feedback (id TEXT PRIMARY KEY, user_id TEXT, email TEXT, like TEXT DEFAULT '', audience TEXT DEFAULT 'visitor', worked TEXT DEFAULT '', fix TEXT DEFAULT '', page TEXT DEFAULT '/', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS referral_payouts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'requested', note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 `);
 // referral columns on older DBs
@@ -828,6 +829,35 @@ const server = http.createServer(async (req, res) => {
         ].join('\n');
         db.prepare('UPDATE goals SET background_report=?, updated_at=? WHERE id=?').run(report, nowISO(), seg[2]);
         return sendJSON(res, 200, { report });
+      }
+      // Honest-feedback poll (3 questions, anonymous, no signup).
+      if (method === 'POST' && p === '/api/feedback') {
+        const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
+        const nowMs = Date.now();
+        global.__fbHits = (global.__fbHits || new Map());
+        const hits = (global.__fbHits.get(ip) || []).filter(t => nowMs - t < 3600000);
+        if (hits.length >= 5) return sendJSON(res, 429, { error: 'Too much feedback from here — try again in a bit.' });
+        hits.push(nowMs); global.__fbHits.set(ip, hits);
+        const b = await readBody(req);
+        if (b.website) return sendJSON(res, 201, { ok: true }); // honeypot
+        const like = ['love','like','meh','no'].includes(b.like) ? b.like : '';
+        const worked = String(b.worked || '').trim().slice(0, 600);
+        const fix = String(b.fix || '').trim().slice(0, 600);
+        if (!like && !worked && !fix) return sendJSON(res, 400, { error: 'Pick a reaction or write a line — anything honest helps.' });
+        const audience = ['user','creator','visitor'].includes(b.audience) ? b.audience : 'visitor';
+        const page = String(b.page || '/').slice(0, 120).startsWith('/') ? String(b.page || '/').slice(0, 120) : '/';
+        db.prepare('INSERT INTO site_feedback(id,user_id,email,like,audience,worked,fix,page) VALUES(?,?,?,?,?,?,?,?)')
+          .run(uid(), user.id, user.email || null, like, audience, worked, fix, page);
+        return sendJSON(res, 201, { ok: true });
+      }
+      if (method === 'GET' && p === '/api/owner/feedback') {
+        if (!isOwner(user)) return sendJSON(res, 403, { error: 'Owner only.' });
+        const rows = db.prepare('SELECT * FROM site_feedback ORDER BY created_at DESC LIMIT 200').all();
+        const total = db.prepare('SELECT COUNT(*) AS n FROM site_feedback').get().n;
+        const likes = {};
+        for (const r of db.prepare("SELECT like, COUNT(*) AS n FROM site_feedback WHERE like<>'' GROUP BY like").all()) likes[r.like] = r.n;
+        return sendJSON(res, 200, { ok: true, summary: { total, likes },
+          responses: rows.map(r => ({ like: r.like, audience: r.audience, worked: r.worked, fix: r.fix, page: r.page, email: r.email, at: r.created_at })) });
       }
       if (method === 'POST' && p === '/api/report') {
         const b = await readBody(req);
