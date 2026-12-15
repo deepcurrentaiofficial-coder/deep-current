@@ -120,3 +120,10 @@ header.top .sub{color:var(--muted);font-size:13px}
 
 .welcome{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;max-width:760px}
 .welcome p{margin:6px 0 10px}
+
+/* Ripple Personality / Robot mode toggle */
+.mode-toggle{display:inline-flex;border:1px solid var(--border);border-radius:999px;overflow:hidden;background:var(--navy2)}
+.mode-toggle button{background:transparent;border:none;color:var(--muted);padding:7px 14px;border-radius:999px;font-size:13px;white-space:nowrap}
+.mode-toggle button[aria-pressed="true"]{background:var(--teal);color:#fff;font-weight:600}
+.mode-toggle button:focus-visible{outline:2px solid var(--teal2);outline-offset:1px}
+body[data-mode="robot"] .ripple-avatar{filter:drop-shadow(0 0 8px rgba(148,163,184,.5)) saturate(.55)}

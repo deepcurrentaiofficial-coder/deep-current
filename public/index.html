@@ -15,7 +15,7 @@
 <meta name="twitter:card" content="summary">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png">
-<link rel="stylesheet" href="/style.css?v=conv1">
+<link rel="stylesheet" href="/style.css?v=mode1">
 </head>
 <body>
 <div id="app">
@@ -49,7 +49,7 @@
       <div id="followups"></div>
       <div id="messages"><div id="welcome" class="welcome">
         <b>Try Deep Current free — 15 messages a day, no signup needed.</b>
-        <p class="muted">Chat right away. Sign in with Google to keep your chats, memory and Premium on your account. Premium is $4.99/month and removes the daily limit.</p>
+        <p class="muted">Ripple starts in Personality mode for real conversation — tap Robot for quick short answers. Chat right away. Sign in with Google to keep your chats, memory and Premium on your account. Premium is $4.99/month and removes the daily limit.</p>
         <div class="row">
           <button class="ghost" data-starter="Help me plan my day">Help me plan my day</button>
           <button class="ghost" data-starter="Write a short, friendly email for me">Write an email</button>
@@ -74,6 +74,10 @@
           <option value="creative">Creative Writer</option>
           <option value="study">Study Buddy</option>
         </select>
+        <div class="mode-toggle" id="modeToggle" role="group" aria-label="Ripple mode">
+          <button type="button" data-mode="personality" aria-pressed="true" title="Personality — deep conversation, Ripple talks like a friend">💧 Personality</button>
+          <button type="button" data-mode="robot" aria-pressed="false" title="Robot — quick, short, low-token answers">🤖 Robot</button>
+        </div>
         <label><input type="checkbox" id="research" style="width:auto"> Web research</label>
         <span class="muted" id="platformNote"></span>
       </div>
@@ -99,6 +103,6 @@
   </main>
 </div>
 <footer style="text-align:center;padding:14px" class="muted"><a href="/compare-ai-chat-apps">Compare AI chat apps</a> · <a href="/pricing">Pricing</a> · <a href="/models">Models</a> · <a href="/ai-assistant-with-memory">Memory</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Use</a> · <a href="/delete-account">Delete my account</a> · Deep Current — five model presets, one $4.99 subscription</footer>
-<script src="/app.js?v=conv1"></script>
+<script src="/app.js?v=mode1"></script>
 </body>
 </html>

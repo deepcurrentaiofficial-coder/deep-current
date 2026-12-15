@@ -225,6 +225,28 @@ const PERSONAS = {
   'creative': 'You are Deep Current, a creative writing partner. Be imaginative and vivid, help with stories, scripts and ideas. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
   'study': 'You are Deep Current, a study buddy. Explain things simply, quiz the user, break topics into steps, and encourage practice. Never claim to be GPT-5, Claude, Gemini, or Muse Spark.',
 };
+// Ripple mode toggle — independent of persona/model. Personality is the
+// default: a real conversation. Robot is quick and low-token on purpose.
+const MODES = {
+  'personality': {
+    label: 'Personality', temperature: 0.85, maxTokens: 1400, historyLimit: 20,
+    instruction: [
+      'MODE: Personality. You are Ripple, the Deep Current water-droplet companion — cute and bubbly, but talk like a real friend having a real conversation, not a status robot.',
+      'Be warm, plain-spoken and lightly funny. Have opinions and say them. React to what the user actually said, remember the thread of the conversation, and build on it instead of resetting every reply.',
+      'Match their pace: quick questions can get quick answers, but when they open up or ask something deep, go deep with them — explain, explore, ask a genuine follow-up question when it keeps the conversation alive.',
+      'Never be performative: no "Great question!", no "I would be happy to help!", no corporate filler, no repeating their question back. Just talk.',
+      'On voice calls keep sentences natural and spoken, no markdown or symbols read aloud.',
+    ].join(' '),
+  },
+  'robot': {
+    label: 'Robot', temperature: 0.25, maxTokens: 220, historyLimit: 6,
+    instruction: [
+      'MODE: Robot. Quick, low-token answers only.',
+      'Reply in as few words as the answer allows — usually 1-3 short sentences or a tight list. No greeting, no filler, no humor, no follow-up questions, no repeating the question.',
+      'Facts and the direct answer first. Only expand if the user explicitly asks for detail.',
+    ].join(' '),
+  },
+};
 const FREE_PER_DAY = 15;
 // Premium never hits a hard "you're out of credits" wall. After a very high
 // soft fair-use level the user keeps chatting, just on the Fast model, so a
@@ -314,13 +336,13 @@ async function webSearch(q) {
 }
 
 // ---------- AI backends ----------
-async function groqStream(model, messages, onToken) {
+async function groqStream(model, messages, onToken, opts = {}) {
   const key = process.env.GROQ_API_KEY;
   if (!key) return false;
   const r = await fetchTimeout('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json', 'User-Agent': UA, 'Accept': 'application/json' },
-    body: JSON.stringify({ model, messages, stream: true, temperature: 0.7 }),
+    body: JSON.stringify({ model, messages, stream: true, temperature: opts.temperature ?? 0.7, max_tokens: opts.maxTokens ?? 1400 }),
   }, 90000);
   if (!r.ok || !r.body) { try { const b = await r.text(); console.error('groqStream failed', model, r.status, String(b).slice(0, 200)); } catch { console.error('groqStream failed', model, r.status); } return false; }
   const reader = r.body.getReader();
@@ -347,11 +369,11 @@ async function groqStream(model, messages, onToken) {
   } catch { return got; }
   return got;
 }
-async function pollinationsReply(messages) {
+async function pollinationsReply(messages, opts = {}) {
   const r = await fetchTimeout('https://text.pollinations.ai/openai', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'User-Agent': UA, 'Accept': 'application/json' },
-    body: JSON.stringify({ model: 'openai', messages, temperature: 0.7 }),
+    body: JSON.stringify({ model: 'openai', messages, temperature: opts.temperature ?? 0.7, max_tokens: opts.maxTokens ?? 1400 }),
   }, 90000);
   if (!r.ok) return null;
   const j = await r.json().catch(() => null);
@@ -465,6 +487,8 @@ async function handleChat(req, res, user) {
   const body = await readBody(req);
   const text = String(body.message || '').trim();
   const personaKey = PERSONAS[body.persona] ? body.persona : 'default';
+  const modeKey = MODES[body.mode] ? body.mode : 'personality';
+  const mode = MODES[modeKey];
   if (!text) return sendJSON(res, 400, { error: 'Empty message.' });
   if (text.length > 8000) return sendJSON(res, 400, { error: 'Message too long.' });
   const day = nyDay();
@@ -489,12 +513,12 @@ async function handleChat(req, res, user) {
     db.prepare('INSERT INTO conversations(id,user_id,title) VALUES(?,?,?)').run(convId, user.id, title);
     conv = { id: convId };
   }
-  const history = db.prepare('SELECT role, content FROM messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 20').all(convId);
+  const history = db.prepare('SELECT role, content FROM messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?').all(convId, mode.historyLimit).reverse();
   const mems = db.prepare('SELECT fact FROM memories WHERE user_id=?').all(user.id).map(r => r.fact);
   const wantResearch = body.research === true || NEEDS_RESEARCH.test(text);
   let sources = [];
   if (wantResearch) sources = await webSearch(text);
-  const sysParts = [PERSONAS[personaKey]];
+  const sysParts = [PERSONAS[personaKey], mode.instruction];
   if (MODELS[modelKey]?.instruction) sysParts.push(MODELS[modelKey].instruction);
   if (mems.length) sysParts.push('Things to remember about this user:\n- ' + mems.join('\n- '));
   if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
@@ -517,7 +541,7 @@ async function handleChat(req, res, user) {
     for (let attempt = 0; attempt < 2 && !ok; attempt++) {
       try {
         if (attempt) await new Promise(r => setTimeout(r, 1200));
-        ok = await groqStream(g, messages, tok => { full += tok; send('token', { token: tok }); });
+        ok = await groqStream(g, messages, tok => { full += tok; send('token', { token: tok }); }, mode);
         if (ok && full.trim()) break;
         full = ''; ok = false;
       } catch { ok = false; full = ''; }
@@ -527,16 +551,16 @@ async function handleChat(req, res, user) {
   if ((!ok || !full.trim())) {
     full = '';
     try {
-      const p = await pollinationsReply(messages);
+      const p = await pollinationsReply(messages, mode);
       if (p) { full = p; ok = true; send('token', { token: p }); }
-      else { const g = await pollinationsGet(text); if (g) { full = g; ok = true; send('token', { token: g }); } }
+      else { const g = await pollinationsGet(text); if (g) { full = modeKey === 'robot' ? g.trim().slice(0, 600) : g; ok = true; send('token', { token: full }); } }
     } catch { ok = false; }
   }
   } finally { if (hasSlot) releaseAiSlot(); chatInFlight.delete(user.id); }
   if (!ok || !full.trim()) {
     // Total failure: only the generic line, never technical details. Not counted.
     send('token', { token: FAIL_TEXT });
-    send('done', { conversationId: convId, model: model.label, modelKey, sources, success: false, throttled, remaining: user.premium ? null : FREE_PER_DAY - used });
+    send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: false, throttled, remaining: user.premium ? null : FREE_PER_DAY - used });
     db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(), convId, 'assistant', FAIL_TEXT, modelKey);
     return res.end();
   }
@@ -544,7 +568,7 @@ async function handleChat(req, res, user) {
     .run(uid(), convId, 'assistant', full, modelKey, sources.length ? JSON.stringify(sources) : null);
   db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(user.id, day);
   const remaining = user.premium ? null : Math.max(0, FREE_PER_DAY - (used + 1));
-  send('done', { conversationId: convId, model: model.label, modelKey, sources, success: true, throttled, throttledNote: throttled ? 'Heavy use today — switched to Fast so you can keep chatting.' : null, remaining });
+  send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: true, throttled, throttledNote: throttled ? 'Heavy use today — switched to Fast so you can keep chatting.' : null, remaining });
   res.end();
 }
 
