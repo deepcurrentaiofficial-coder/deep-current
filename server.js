@@ -277,7 +277,7 @@ const FAIL_TEXT = 'Sorry, try again in a moment.';
 // ---------- http helpers ----------
 function sendJSON(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) });
   res.end(body);
 }
 function readBody(req) {
@@ -455,8 +455,8 @@ function connectedProviders(userId) {
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
 function serveFile(res, file, code = 200) {
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
-  const ext=path.extname(file); const cache=(ext==='.html')?'no-cache':'public, max-age=86400, stale-while-revalidate=604800'; res.writeHead(code, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 }); res.end('Not found'); return; }
+  const ext=path.extname(file); const cache=(ext==='.html')?'no-cache':'public, max-age=86400, stale-while-revalidate=604800'; res.writeHead(code, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache, 'Content-Length': fs.statSync(file).size });
   fs.createReadStream(file).pipe(res);
 }
 const ASSETLINKS = { relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.use_as_origin'], target: { namespace: 'android_app', package_name: 'com.deepcurrent.app', sha256_cert_fingerprints: ['REPLACE-WITH-PLAY-APP-SIGNING-SHA256'] } };
@@ -665,7 +665,7 @@ const server = http.createServer(async (req, res) => {
       '/models': 'models.html',
     };
     if (method === 'GET' && SEO_PAGES[p]) return serveFile(res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
-    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store'}); return res.end('ok'); }
+    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2}); return res.end('ok'); }
 
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
     // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)
@@ -1173,7 +1173,7 @@ const server = http.createServer(async (req, res) => {
       if (fs.existsSync(fp) && fs.statSync(fp).isFile()) return serveFile(res, fp);
       if (!p.startsWith('/api/')) return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
     }
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 });
     res.end('Not found');
   } catch (e) {
     console.error(e);
@@ -1182,4 +1182,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Keep idle sockets open longer than the Render/Cloudflare proxy expects to
+// reuse them. Node's 5s default races proxy connection reuse and shows up as
+// intermittent "connection closed without response" on otherwise healthy pages.
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 server.listen(PORT, () => console.log(`Deep Current listening on :${PORT} (public URL ${PUBLIC_URL})`));
