@@ -18,11 +18,16 @@ const { DatabaseSync } = require('node:sqlite');
 // If real files were uploaded via the GitHub web UI, they take precedence.
 try {
   const ASSETS_DIR = path.join(__dirname, 'public', 'assets');
-  const missing = ['icon-192.png', 'icon-512.png', 'ripple-3d.webp'].filter(f => !fs.existsSync(path.join(ASSETS_DIR, f)));
-  if (missing.length) {
-    const b64 = require('./assets-b64.js');
-    fs.mkdirSync(ASSETS_DIR, { recursive: true });
-    for (const f of missing) if (b64[f]) fs.writeFileSync(path.join(ASSETS_DIR, f), Buffer.from(b64[f], 'base64'));
+  const b64 = require('./assets-b64.js');
+  fs.mkdirSync(ASSETS_DIR, { recursive: true });
+  // Rewrite when missing OR size differs, so an optimized asset shipped in
+  // assets-b64.js replaces a stale larger copy already on disk (fastpaint1).
+  for (const f of ['icon-192.png', 'icon-512.png', 'ripple-3d.webp']) {
+    if (!b64[f]) continue;
+    const buf = Buffer.from(b64[f], 'base64');
+    const dest = path.join(ASSETS_DIR, f);
+    let cur = null; try { cur = fs.statSync(dest).size; } catch {}
+    if (cur !== buf.length) fs.writeFileSync(dest, buf);
   }
 } catch (e) { console.error('asset decode skipped:', e.message); }
 
@@ -700,7 +705,7 @@ const server = http.createServer(async (req, res) => {
       '/models': 'models.html',
     };
     if (method === 'GET' && SEO_PAGES[p]) return serveFile(req, res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
-    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-mobileperf1'}); return res.end('ok'); }
+    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-fastpaint1'}); return res.end('ok'); }
 
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
     // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)
