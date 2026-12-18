@@ -68,10 +68,87 @@ function setMode(mode) {
   if (st) st.textContent = mode === 'robot' ? 'Robot mode — quick, short, low-token answers' : 'Personality mode — let\'s actually talk 💧';
 }
 document.querySelectorAll('#modeToggle [data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+// ---------- Reply formatting (mdcopy1): GPT-OSS answers in markdown, but
+// replies used to render as raw text — literal **asterisks**, # headings,
+// - lists and ``` fences — which reads as broken next to every other AI
+// chat and buries the useful part (an email/plan you cannot cleanly copy).
+// Escape-first renderer: model/user text can never inject HTML; only the
+// tags built here exist. Links are http(s) only.
+function mdInline(t) {
+  // t is already HTML-escaped.
+  const codes = [];
+  t = t.replace(/`([^`\n]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0002'; });
+  t = t.replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  t = t.replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  t = t.replace(/(^|[\s(])(https?:\/\/[^\s<]+)/g, (m, pre, url) => {
+    const trail = url.match(/[.,;:!?]+$/);
+    const clean = trail ? url.slice(0, -trail[0].length) : url;
+    return pre + '<a href="' + clean + '" target="_blank" rel="noopener">' + clean + '</a>' + (trail ? trail[0] : '');
+  });
+  t = t.replace(/\u0001(\d+)\u0002/g, (m, i) => '<code>' + codes[Number(i)] + '</code>');
+  return t;
+}
+function renderMd(raw) {
+  const src = String(raw ?? '');
+  const out = [];
+  // Split out fenced code first (an unclosed fence mid-stream still renders).
+  const parts = src.split(/```[^\n`]*\n?/);
+  parts.forEach((part, idx) => {
+    if (idx % 2 === 1) { out.push('<pre><code>' + esc(part.replace(/\n$/, '')) + '</code></pre>'); return; }
+    const lines = part.split('\n');
+    let list = null, para = [], table = null;
+    const flushPara = () => { if (para.length) { out.push('<p>' + para.map(l => mdInline(esc(l))).join('<br>') + '</p>'); para = []; } };
+    const flushList = () => { if (list) { out.push('<' + list.tag + '>' + list.items.map(i => '<li>' + mdInline(esc(i)) + '</li>').join('') + '</' + list.tag + '>'); list = null; } };
+    const flushTable = () => {
+      if (!table || !table.length) { table = null; return; }
+      const head = table[0], rows = table.slice(1);
+      out.push('<div class="md-table"><table><thead><tr>' + head.map(c => '<th>' + mdInline(esc(c)) + '</th>').join('') + '</tr></thead>' +
+        (rows.length ? '<tbody>' + rows.map(r => '<tr>' + r.map(c => '<td>' + mdInline(esc(c)) + '</td>').join('') + '</tr>').join('') + '</tbody>' : '') + '</table></div>');
+      table = null;
+    };
+    const flushAll = () => { flushPara(); flushList(); flushTable(); };
+    const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i], t = line.trim();
+      if (!t) { flushAll(); continue; }
+      if (/^([-*_])(\s*\1){2,}$/.test(t)) { flushAll(); out.push('<hr>'); continue; }
+      const h = t.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { flushAll(); const lvl = Math.min(4, h[1].length + 2); out.push('<h' + lvl + '>' + mdInline(esc(h[2])) + '</h' + lvl + '>'); continue; }
+      // Table: header row followed by a |---| separator row.
+      if (t.includes('|') && i + 1 < lines.length && /^\|?[\s:|-]+\|?$/.test(lines[i + 1].trim()) && lines[i + 1].includes('-')) {
+        flushPara(); flushList(); flushTable();
+        table = [cells(t)]; i++; continue;
+      }
+      if (table && t.includes('|')) { table.push(cells(t)); continue; }
+      if (table) flushTable();
+      const ul = t.match(/^[-*•]\s+(.*)$/);
+      const ol = t.match(/^\d{1,3}[.)]\s+(.*)$/);
+      if (ul || ol) {
+        flushPara();
+        const tag = ul ? 'ul' : 'ol';
+        if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+        list.items.push((ul || ol)[1]); continue;
+      }
+      flushList();
+      const q = t.match(/^>\s?(.*)$/);
+      if (q) { flushPara(); out.push('<blockquote>' + mdInline(esc(q[1])) + '</blockquote>'); continue; }
+      para.push(line);
+    }
+    flushAll();
+  });
+  return out.join('');
+}
+function setMsgBody(bodyEl, role, content) {
+  bodyEl._raw = String(content ?? '');
+  if (role === 'assistant') { bodyEl.className = 'md'; bodyEl.innerHTML = renderMd(content); }
+  else bodyEl.textContent = content;
+}
 function addMsg(role, content, meta) {
   const d = document.createElement('div');
   d.className = 'msg ' + role;
-  d.innerHTML = '<div>' + esc(content) + '</div>';
+  d.innerHTML = '<div></div>';
+  setMsgBody(d.firstElementChild, role, content);
   if (meta) {
     const m = document.createElement('div');
     m.className = 'meta';
@@ -123,7 +200,7 @@ async function openConv(id) {
   $('#messages').innerHTML = '';
   const { messages } = await api('/api/conversations/' + id + '/messages');
   messages.forEach(m => {
-    const meta = m.role === 'assistant' ? `Generated by AI · ${esc(m.model || 'Current Auto')} <button data-report="${m.id}">Report</button>` + (m.sources?.length ? '<div class="sources">Sources:<br>' + m.sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join('<br>') + '</div>' : '') : '';
+    const meta = m.role === 'assistant' ? `Generated by AI · ${esc(m.model || 'Current Auto')} <button data-copy="1">⧉ Copy</button> <button data-speak="1">🔊 Hear it</button> <button data-report="${m.id}">Report</button>` + (m.sources?.length ? '<div class="sources">Sources:<br>' + m.sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join('<br>') + '</div>' : '') : '';
     addMsg(m.role, m.content, meta || null);
   });
   loadConvs();
@@ -168,7 +245,7 @@ async function send(retryText, retried, keepBubble) {
   // waking from sleep, say that too instead of looking broken.
   bodyEl.className = 'pending';
   bodyEl.textContent = 'Ripple is thinking…';
-  let gotToken = false;
+  let gotToken = false, lastRender = 0;
   const slow1 = setTimeout(() => { if (!gotToken) bodyEl.textContent = 'Still working — the first reply after a quiet spell can take a little while to wake up. Hang tight.'; }, 6000);
   const slow2 = setTimeout(() => { if (!gotToken) bodyEl.textContent = 'Still waking up — this can take up to a minute after the server has been asleep. No need to resend; that would not speed it up and would use another free message.'; }, 25000);
   const clearSlow = () => { clearTimeout(slow1); clearTimeout(slow2); };
@@ -200,7 +277,7 @@ async function send(retryText, retried, keepBubble) {
         const data = (lines.find(l => l.startsWith('data:')) || '').slice(5).trim();
         if (!data) continue;
         const j = JSON.parse(data);
-        if (ev === 'token') { if (!gotToken) { gotToken = true; clearSlow(); bodyEl.className = ''; } full += j.token; bodyEl.textContent = full; $('#messages').scrollTop = $('#messages').scrollHeight; }
+        if (ev === 'token') { if (!gotToken) { gotToken = true; clearSlow(); } full += j.token; const now = Date.now(); if (now - lastRender > 120) { lastRender = now; setMsgBody(bodyEl, 'assistant', full); } $('#messages').scrollTop = $('#messages').scrollHeight; }
         if (ev === 'done') done = j;
       }
     }
@@ -209,9 +286,10 @@ async function send(retryText, retried, keepBubble) {
       state.convId = done.conversationId;
       setRipple(done.success === false ? 'idle' : 'happy');
       if (!full) { bodyEl.className = ''; bodyEl.textContent = done.success === false ? 'Sorry, that reply did not come through.' : ''; }
+      else setMsgBody(bodyEl, 'assistant', full);
       const meta = document.createElement('div');
       meta.className = 'meta';
-      meta.innerHTML = `Generated by AI · ${esc(done.model)}${done.modeLabel ? ' · ' + esc(done.modeLabel) + ' mode' : ''} <button data-report="last">Report</button> <button data-speak="last">🔊 Hear it</button>` + (done.remaining != null && done.remaining <= 3 ? ` · ${done.remaining} free left today <button data-upgrade="1">Go Premium $4.99/mo</button>` : '') + (done.sources?.length ? '<div class="sources">Sources:<br>' + done.sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join('<br>') + '</div>' : '');
+      meta.innerHTML = `Generated by AI · ${esc(done.model)}${done.modeLabel ? ' · ' + esc(done.modeLabel) + ' mode' : ''} <button data-copy="1">⧉ Copy</button> <button data-speak="last">🔊 Hear it</button> <button data-report="last">Report</button>` + (done.remaining != null && done.remaining <= 3 ? ` · ${done.remaining} free left today <button data-upgrade="1">Go Premium $4.99/mo</button>` : '') + (done.sources?.length ? '<div class="sources">Sources:<br>' + done.sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join('<br>') + '</div>' : '');
       box.appendChild(meta);
       if (callMode) speakCallReply(full);
       else if (localStorage.getItem('dc_voice_auto') === '1') speakText(full);
@@ -1129,8 +1207,18 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('#welcomeSignin')) { signInGoogle(); return; }
   const shareBtn = e.target.closest('[data-share]');
   if (shareBtn) { shareDeepCurrent(shareBtn); return; }
+  const cp = e.target.closest('[data-copy]');
+  if (cp) {
+    const msg = cp.closest('.msg');
+    const raw = msg && msg.firstElementChild ? (msg.firstElementChild._raw ?? msg.firstElementChild.textContent) : '';
+    const label = cp.textContent;
+    try { await navigator.clipboard.writeText(raw); cp.textContent = 'Copied ✓'; }
+    catch { prompt('Copy this reply:', raw); }
+    setTimeout(() => { cp.textContent = label; }, 2000);
+    return;
+  }
   const sp = e.target.closest('[data-speak]');
-  if (sp) { const msg = sp.closest('.msg'); const label = sp.textContent; sp.textContent = '🔊 Playing…'; const t0 = Date.now(); let done = false; const restore = () => { if (done) return; const left = 3000 - (Date.now() - t0); if (left > 0) { setTimeout(restore, left); return; } done = true; sp.textContent = label; }; speakText(msg ? msg.firstElementChild.textContent : '', restore); setTimeout(restore, 12000); return; }
+  if (sp) { const msg = sp.closest('.msg'); const label = sp.textContent; sp.textContent = '🔊 Playing…'; const t0 = Date.now(); let done = false; const restore = () => { if (done) return; const left = 3000 - (Date.now() - t0); if (left > 0) { setTimeout(restore, left); return; } done = true; sp.textContent = label; }; speakText(msg ? (msg.firstElementChild._raw ?? msg.firstElementChild.textContent) : '', restore); setTimeout(restore, 12000); return; }
   const b = e.target.closest('[data-report]');
   if (!b) return;
   const reason = prompt('Report this reply — what is wrong with it? (optional)', '') || 'Reported';
