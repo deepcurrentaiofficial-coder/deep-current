@@ -133,3 +133,28 @@ body[data-mode="robot"] .ripple-avatar{filter:drop-shadow(0 0 8px rgba(148,163,1
 /* Agent Workspace */
 .workspace-hero{max-width:none}.workspace-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.ws-card{max-width:none;margin:0;min-width:0}.ws-card h3{margin-top:0}.ws-item{justify-content:space-between;margin:6px 0;overflow-wrap:anywhere}.ws-list{margin:6px 0;padding-left:20px;line-height:1.7;color:var(--muted);font-size:14px}
 @media(max-width:700px){#view{padding:12px}.workspace-grid{grid-template-columns:1fr}.workspace-hero .row button,.ws-card .row button{flex:1 1 auto}.ws-card input{min-width:0}aside{max-height:190px}}
+
+/* Agent Workspace 2: sync clarity, quick capture, tools, mobile no-overlap */
+.tag-sync{background:#0f766e}.tag-local{background:#475569}
+.sync-banner{background:var(--navy2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:10px 0;line-height:1.55;font-size:14px}
+.usage-meter{height:8px;background:var(--navy2);border:1px solid var(--border);border-radius:999px;overflow:hidden;margin:10px 0 4px}
+.usage-fill{height:100%;background:linear-gradient(90deg,var(--teal),var(--teal2));border-radius:999px}
+.tool-pills{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.tool-pill{border:1px solid var(--border);border-radius:999px;padding:3px 10px;font-size:13px;color:var(--muted)}
+.tool-pill.on{color:#5eead4;border-color:#0f766e}
+.ws-chat-link{text-align:left;overflow-wrap:anywhere}
+.ws-pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;background:var(--navy2);border-radius:8px;padding:10px}
+.qc-row input{flex:1;min-width:0}
+button[aria-pressed="true"]{background:var(--teal);color:#fff}
+@media(max-width:700px){
+  header.top{padding:6px 8px}.google-note,header.top .sub{display:none}
+  .ripple-avatar{width:48px;height:48px}#customizeAvatarBtn{padding:5px 10px;font-size:13px}
+  aside{max-height:150px}
+  #view{padding:10px}.panel{padding:12px;max-width:none}
+  input,select,textarea{font-size:16px}button{min-height:40px}
+  .row>*{min-width:0}.qc-row select,.qc-row input,.qc-row button{flex:1 1 100%}
+  .ws-card .row input,.panel .row input{flex:1 1 100%}
+  .ws-item{align-items:flex-start}.paywall{grid-template-columns:1fr}
+  #composer{gap:6px;padding:8px}.controls{gap:6px;padding:6px 8px}
+  .msg{max-width:100%}
+}

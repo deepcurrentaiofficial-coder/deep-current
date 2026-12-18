@@ -745,6 +745,15 @@ const server = http.createServer(async (req, res) => {
         db.prepare('INSERT INTO memories(id,user_id,fact) VALUES(?,?,?)').run(id, user.id, fact.slice(0, 1000));
         return sendJSON(res, 200, { id });
       }
+      if ((method === 'PATCH' || method === 'PUT') && seg[1] === 'memory' && seg[2]) {
+        const b = await readBody(req);
+        const fact = String(b.fact || '').trim();
+        if (!fact) return sendJSON(res, 400, { error: 'Empty memory.' });
+        const cur = db.prepare('SELECT id FROM memories WHERE id=? AND user_id=?').get(seg[2], user.id);
+        if (!cur) return sendJSON(res, 404, { error: 'Not found.' });
+        db.prepare('UPDATE memories SET fact=? WHERE id=? AND user_id=?').run(fact.slice(0, 1000), seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
       if (method === 'DELETE' && seg[1] === 'memory' && seg[2]) {
         db.prepare('DELETE FROM memories WHERE id=? AND user_id=?').run(seg[2], user.id);
         return sendJSON(res, 200, { ok: true });

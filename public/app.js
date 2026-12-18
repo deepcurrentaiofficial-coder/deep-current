@@ -603,91 +603,209 @@ function speakText(text, onend) {
 }
 
 // ---------- Agent Workspace: personal-agent home (original Deep Current) ----------
+// Honest storage labels: chats/memory/goals live on the server tied to this
+// account (they follow a Google sign-in; a guest account lives in this
+// browser's cookie). Reminders/links/avatar/mode are device-local only.
 function dcLocal(key){ try{return JSON.parse(localStorage.getItem(key)||'[]')}catch{return[]} }
 function dcSaveLocal(key,val){ localStorage.setItem(key,JSON.stringify(val.slice(0,50))) }
+function dcSyncTag(a){ return a&&a.googleLinked?'<span class="tag tag-sync">☁ Account-synced</span>':'<span class="tag tag-local">This browser</span>'; }
+function dcSyncLine(a){
+  return a&&a.googleLinked
+    ? '☁ <b>Account-synced:</b> your chats, memory notes and goals are saved to your Google-linked Deep Current account, so they are here when you sign in on another device. Reminders, saved links, avatar and mode stay on this device for now — they do not sync yet.'
+    : '⚠ <b>This browser only right now:</b> your chats, memory notes and goals are saved to a guest account in this browser. Sign in with Google and they become account-synced, so you can pick them up on your phone or another computer. Reminders and saved links stay on this device either way.';
+}
+function dcDueLabel(due){
+  if(!due) return '';
+  const today=new Date(); today.setHours(0,0,0,0);
+  const d=new Date(due+'T00:00:00'); const days=Math.round((d-today)/86400000);
+  if(days<0) return '⚠ overdue by '+(-days)+' day'+(days===-1?'':'s');
+  if(days===0) return 'due today'; if(days===1) return 'due tomorrow';
+  return 'due in '+days+' days ('+due+')';
+}
 async function renderWorkspace(v){
   const a=state.account||{premium:false,usedToday:0,freePerDay:15};
+  const left=Math.max(0,(a.freePerDay||15)-(a.usedToday||0));
+  const pct=a.premium?100:Math.min(100,Math.round(((a.usedToday||0)/(a.freePerDay||15))*100));
   v.innerHTML=`<div class="panel workspace-hero"><h2>🌊 Agent Workspace</h2>
-  <p>Your Deep Current home base: chats, memory, goals, reminders, saved links, tools and Ripple voice in one place. Models are honestly labeled GPT-OSS 120B / 20B presets — see <a href="/models">Models</a>.</p>
+  <p>Your Deep Current home base: chats, memory, goals, reminders, saved links, tools and Ripple voice in one place. Models are honestly labeled GPT-OSS 120B / 20B presets — see <a href="/models">Models</a>. Personality mode is the default.</p>
+  <div class="sync-banner">${dcSyncLine(a)} ${a.googleLinked?'':'<div class="row" style="margin-top:8px"><button id="wsSignin">Sign in with Google to sync</button></div>'}</div>
   <div class="row"><button id="wsChat">💬 Open chat</button><button class="ghost" id="wsCall">🎙️ Talk to Ripple</button><button class="ghost" id="wsGoals">🎯 Goals & tasks</button><button class="ghost" id="wsMemory">🧠 Memory notes</button></div>
-  <p class="muted">${a.premium?'<span class="tag">Premium active</span> No daily message limit.':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · Premium $4.99/mo or $49.99/yr removes the daily limit.'} Personality mode is the default.</p></div>
+  <div class="usage-meter" aria-label="Daily message usage"><div class="usage-fill" style="width:${pct}%"></div></div>
+  <p class="muted">${a.premium?'<span class="tag">Premium active</span> No daily message limit (high fair-use allowance).':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · <b>'+left+' left</b> · Premium $4.99/mo or $49.99/yr removes the daily limit.'}</p>
+  <h3>⚡ Quick capture</h3>
+  <div class="row qc-row"><select id="wsQcType" style="width:auto" aria-label="Capture type"><option value="goal">🎯 Task / goal</option><option value="memory">🧠 Memory note</option><option value="reminder">⏰ Reminder (this device)</option></select><input id="wsQcText" placeholder="Type it, Ripple keeps it…" aria-label="Quick capture text"><button id="wsQcAdd">Save</button></div>
+  <p class="muted" id="wsQcMsg">Tasks and memory notes save to your ${a.googleLinked?'account (synced)':'guest account in this browser'}. Reminders save on this device only.</p></div>
   <div class="workspace-grid">
-    <section class="panel ws-card"><h3>💬 Chats</h3><p class="muted" id="wsChats">Loading…</p><button class="ghost" data-ws-nav="chat">Continue chatting</button></section>
-    <section class="panel ws-card"><h3>🧠 Memory notes</h3><p class="muted" id="wsMem">Loading…</p><button class="ghost" data-ws-nav="memory">Review memory</button></section>
-    <section class="panel ws-card"><h3>🎯 Goals & tasks</h3><p class="muted" id="wsGoal">Loading…</p><button class="ghost" data-ws-nav="goals">Open goals</button></section>
-    <section class="panel ws-card"><h3>🔌 Tools & integrations</h3><p class="muted" id="wsTools">Loading…</p><button class="ghost" data-ws-nav="integrations">Manage tools</button></section>
-    <section class="panel ws-card"><h3>⏰ Reminders <span class="tag">this device</span></h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto"><button id="wsRemAdd">Add</button></div><p class="muted">Saved on this device only for now — not a background push notification yet.</p></section>
-    <section class="panel ws-card"><h3>🔗 Files & links <span class="tag">this device</span></h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title"><input id="wsLinkUrl" placeholder="https://…"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on this device. Google Drive files are in Integrations when connected.</p></section>
-    <section class="panel ws-card"><h3>⭐ Premium</h3><p class="muted">${a.premium?'Premium is active on this account.':'Free stays 15 messages/day. Premium is $4.99/month or $49.99/year, with a high fair-use allowance.'}</p><button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button></section>
+    <section class="panel ws-card"><h3>💬 Chats ${dcSyncTag(a)}</h3><div id="wsChats"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="chat">Continue chatting</button></section>
+    <section class="panel ws-card"><h3>🧠 Memory notes ${dcSyncTag(a)}</h3><div id="wsMem"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="memory">Review memory</button></section>
+    <section class="panel ws-card"><h3>🎯 Goals & tasks ${dcSyncTag(a)}</h3><div id="wsGoal"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="goals">Open goals</button></section>
+    <section class="panel ws-card"><h3>🔌 Tools & integrations</h3><div id="wsTools"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="integrations">Manage tools</button></section>
+    <section class="panel ws-card"><h3>⏰ Reminders <span class="tag tag-local">This device only</span></h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto" aria-label="Reminder time"></div><div class="row" style="margin-top:6px"><button class="ghost" data-rem-quick="hour">In 1 hour</button><button class="ghost" data-rem-quick="tomorrow">Tomorrow 9am</button><button id="wsRemAdd">Add reminder</button></div><p class="muted">Saved on this device only — no background push notification yet, and they do not sync to other devices. They show here sorted by time; overdue ones are flagged.</p></section>
+    <section class="panel ws-card"><h3>🔗 Files & links <span class="tag tag-local">This device only</span></h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title (optional)"><input id="wsLinkUrl" placeholder="https://…"></div><div class="row" style="margin-top:6px"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on this device only. Google Drive files are in Integrations when Google is connected — those come from your Google account.</p></section>
+    <section class="panel ws-card"><h3>⭐ Premium</h3>${a.premium?'<p class="muted">Premium is active on this account — no daily message limit.</p>':'<ul class="ws-list"><li>Free: 15 messages/day, all five GPT-OSS presets, memory, goals, Google tools</li><li>Premium: same everything, <b>no daily limit</b> (high fair-use allowance)</li><li>$4.99/month, or $49.99/year — yearly saves $9.89 vs paying monthly for a year</li><li>'+left+' free message'+(left===1?'':'s')+' left today</li></ul>'}<button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button></section>
     <section class="panel ws-card"><h3>🗺️ Agent roadmap — honest status</h3><ul class="ws-list"><li>✅ Chat, memory, goals, follow-ups</li><li>✅ Gmail / Calendar / Drive when you connect Google</li><li>✅ Ripple voice call & dictation (device mic)</li><li>🛠️ Next: synced reminders, file uploads, scheduled agent jobs</li><li>🚫 Not yet: controlling your browser, phone or computer</li></ul><p class="muted">Deep Current will never claim a tool works until it actually does.</p></section>
   </div>`;
   v.querySelectorAll('[data-ws-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.wsNav));
   $('#wsChat').onclick=()=>showView('chat'); $('#wsGoals').onclick=()=>showView('goals'); $('#wsMemory').onclick=()=>showView('memory');
   $('#wsCall').onclick=()=>{showView('chat'); const b=$('#callBtn'); if(b)b.click();};
-  const drawRem=()=>{const items=dcLocal('dc_reminders'); $('#wsRemList').innerHTML=items.length?items.map((r,i)=>`<div class="row ws-item"><span>${esc(r.text)}${r.when?' · '+esc(new Date(r.when).toLocaleString()):''}</span><button class="ghost" data-rem-del="${i}">Done</button></div>`).join(''):'<p class="muted">No reminders yet.</p>'; v.querySelectorAll('[data-rem-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_reminders');x.splice(+b.dataset.remDel,1);dcSaveLocal('dc_reminders',x);drawRem();});};
-  const drawLinks=()=>{const items=dcLocal('dc_links'); $('#wsLinkList').innerHTML=items.length?items.map((r,i)=>`<div class="row ws-item"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title||r.url)}</a><button class="ghost" data-link-del="${i}">Remove</button></div>`).join(''):'<p class="muted">No saved links yet.</p>'; v.querySelectorAll('[data-link-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_links');x.splice(+b.dataset.linkDel,1);dcSaveLocal('dc_links',x);drawLinks();});};
+  const wsSi=$('#wsSignin'); if(wsSi) wsSi.onclick=signInGoogle;
+  const qcSave=async()=>{
+    const t=$('#wsQcText').value.trim(); const kind=$('#wsQcType').value; const msg=$('#wsQcMsg');
+    if(!t){msg.textContent='Type something first, then tap Save.'; return;}
+    try{
+      if(kind==='goal'){ await api('/api/goals',{method:'POST',body:JSON.stringify({title:t,type:'goal'})}); msg.textContent='🎯 Saved as a task — see Goals & tasks.'; }
+      else if(kind==='memory'){ await api('/api/memory',{method:'POST',body:JSON.stringify({fact:t})}); msg.textContent='🧠 Saved to memory — Ripple can use it in chat.'; }
+      else { const x=dcLocal('dc_reminders'); x.unshift({text:t,when:null}); dcSaveLocal('dc_reminders',x); msg.textContent='⏰ Reminder saved on this device (add a time in the Reminders card).'; drawRem(); }
+      $('#wsQcText').value='';
+    }catch(e){ msg.textContent='Could not save: '+(e.message||'try again in a moment.'); }
+  };
+  $('#wsQcAdd').onclick=qcSave;
+  $('#wsQcText').addEventListener('keydown',e=>{if(e.key==='Enter')qcSave();});
+  const remWhenLabel=(r)=>{
+    if(!r.when) return 'no time set';
+    const d=new Date(r.when); const now=new Date();
+    const sameDay=d.toDateString()===now.toDateString();
+    const base=sameDay?('today '+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})):d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+    return (d<now?'⚠ overdue · ':'')+base;
+  };
+  const drawRem=()=>{
+    const items=dcLocal('dc_reminders').map((r,i)=>({...r,_i:i})).sort((x,y)=>(x.when||'9999')<(y.when||'9999')?-1:1);
+    $('#wsRemList').innerHTML=items.length?items.map(r=>`<div class="row ws-item"><span>${esc(r.text)}<br><span class="muted">${esc(remWhenLabel(r))}</span></span><span class="row"><button class="ghost" data-rem-snooze="${r._i}" title="Push to tomorrow">+1 day</button><button class="ghost" data-rem-del="${r._i}">Done</button></span></div>`).join(''):'<p class="muted">No reminders yet — add one below, or use Quick capture.</p>';
+    v.querySelectorAll('[data-rem-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_reminders');x.splice(+b.dataset.remDel,1);dcSaveLocal('dc_reminders',x);drawRem();});
+    v.querySelectorAll('[data-rem-snooze]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_reminders');const r=x[+b.dataset.remSnooze];if(r){const d=r.when?new Date(r.when):new Date();d.setDate(d.getDate()+1);r.when=d.toISOString();dcSaveLocal('dc_reminders',x);drawRem();}});
+  };
+  const drawLinks=()=>{
+    const items=dcLocal('dc_links');
+    $('#wsLinkList').innerHTML=items.length?items.map((r,i)=>{let host='';try{host=new URL(r.url).hostname;}catch{}return `<div class="row ws-item"><span><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title||host||r.url)}</a>${host&&r.title?'<br><span class="muted">'+esc(host)+'</span>':''}</span><button class="ghost" data-link-del="${i}">Remove</button></div>`;}).join(''):'<p class="muted">No saved links yet.</p>';
+    v.querySelectorAll('[data-link-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_links');x.splice(+b.dataset.linkDel,1);dcSaveLocal('dc_links',x);drawLinks();});
+  };
   drawRem(); drawLinks();
-  $('#wsRemAdd').onclick=()=>{const t=$('#wsRemText').value.trim(); if(!t)return; const x=dcLocal('dc_reminders'); x.unshift({text:t,when:$('#wsRemWhen').value||null}); dcSaveLocal('dc_reminders',x); drawRem();};
-  $('#wsLinkAdd').onclick=()=>{let u=$('#wsLinkUrl').value.trim(); if(!u)return; if(!/^https?:\/\//i.test(u))u='https://'+u; const x=dcLocal('dc_links'); x.unshift({title:$('#wsLinkTitle').value.trim(),url:u}); dcSaveLocal('dc_links',x); drawLinks();};
-  const set=(id,t)=>{const e=$(id); if(e)e.textContent=t;};
-  try{const r=await api('/api/conversations'); const n=(r.conversations||r||[]).length; set('#wsChats',n?n+' saved chat'+(n===1?'':'s')+' ready to continue.':'No saved chats yet — start one.');}catch{set('#wsChats','Sign in to sync chats across devices.');}
-  try{const r=await api('/api/memory'); const n=(r.memories||[]).length; set('#wsMem',n?n+' memory note'+(n===1?'':'s')+' Ripple can use in chat.':'No memory notes yet.');}catch{set('#wsMem','Memory unavailable right now.');}
-  try{const r=await api('/api/goals'); const g=r.goals||[]; const open=g.filter(x=>x.status!=='done').length; set('#wsGoal',g.length?open+' open of '+g.length+' goals/tasks.':'No goals yet — add your first.');}catch{set('#wsGoal','Goals unavailable right now.');}
-  try{const r=await api('/api/integrations'); const i=r.integrations||{}; const on=Object.entries(i).filter(([,x])=>x&&x.connected).map(([k])=>k); set('#wsTools',on.length?'Connected: '+on.join(', ')+'.':'Google, Spotify and more — nothing connected yet.');}catch{set('#wsTools','Tool status unavailable right now.');}
+  const addRem=()=>{const t=$('#wsRemText').value.trim(); if(!t){$('#wsRemText').focus();return;} const x=dcLocal('dc_reminders'); x.unshift({text:t,when:$('#wsRemWhen').value?new Date($('#wsRemWhen').value).toISOString():null}); dcSaveLocal('dc_reminders',x); $('#wsRemText').value=''; $('#wsRemWhen').value=''; drawRem();};
+  $('#wsRemAdd').onclick=addRem;
+  $('#wsRemText').addEventListener('keydown',e=>{if(e.key==='Enter')addRem();});
+  v.querySelectorAll('[data-rem-quick]').forEach(b=>b.onclick=()=>{
+    const d=new Date();
+    if(b.dataset.remQuick==='hour') d.setHours(d.getHours()+1);
+    else { d.setDate(d.getDate()+1); d.setHours(9,0,0,0); }
+    const pad=n=>String(n).padStart(2,'0');
+    $('#wsRemWhen').value=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
+    $('#wsRemText').focus();
+  });
+  const addLink=()=>{let u=$('#wsLinkUrl').value.trim(); if(!u){$('#wsLinkUrl').focus();return;} if(!/^https?:\/\//i.test(u))u='https://'+u; const x=dcLocal('dc_links'); if(x.some(r=>r.url===u)){$('#wsLinkUrl').value='';return;} x.unshift({title:$('#wsLinkTitle').value.trim(),url:u}); dcSaveLocal('dc_links',x); $('#wsLinkTitle').value=''; $('#wsLinkUrl').value=''; drawLinks();};
+  $('#wsLinkAdd').onclick=addLink;
+  $('#wsLinkUrl').addEventListener('keydown',e=>{if(e.key==='Enter')addLink();});
+  const setHtml=(id,h)=>{const e=$(id); if(e)e.innerHTML=h;};
+  try{const r=await api('/api/conversations'); const cs=r.conversations||[];
+    setHtml('#wsChats',cs.length?'<p class="muted">'+cs.length+' saved chat'+(cs.length===1?'':'s')+' — tap one to reopen:</p>'+cs.slice(0,3).map(c=>'<div class="row ws-item"><button class="ghost ws-chat-link" data-ws-conv="'+esc(c.id)+'">💬 '+esc(c.title||'Chat')+'</button></div>').join(''):'<p class="muted">No saved chats yet — start one.</p>');
+    v.querySelectorAll('[data-ws-conv]').forEach(b=>b.onclick=async()=>{showView('chat'); await openConv(b.dataset.wsConv);});
+  }catch{setHtml('#wsChats','<p class="muted">Chats unavailable right now.</p>');}
+  try{const r=await api('/api/memory'); const ms=r.memories||[];
+    setHtml('#wsMem',ms.length?'<p class="muted">'+ms.length+' memory note'+(ms.length===1?'':'s')+' Ripple can use in chat. Latest:</p><ul class="ws-list">'+ms.slice(-2).reverse().map(m=>'<li>'+esc(m.fact)+'</li>').join('')+'</ul>':'<p class="muted">No memory notes yet — save a fact Ripple should remember.</p>');
+  }catch{setHtml('#wsMem','<p class="muted">Memory unavailable right now.</p>');}
+  try{const r=await api('/api/goals'); const g=r.goals||[]; const open=g.filter(x=>x.status!=='done').sort((x,y)=>(x.due_date||'9999')<(y.due_date||'9999')?-1:1);
+    setHtml('#wsGoal',g.length?'<p class="muted">'+open.length+' open of '+g.length+' goals/tasks.</p>'+(open.length?'<ul class="ws-list">'+open.slice(0,3).map(x=>'<li>'+esc(x.title)+(x.due_date?' — '+esc(dcDueLabel(x.due_date)):'')+'</li>').join('')+'</ul>':'<p class="muted">All done 🎉</p>'):'<p class="muted">No goals yet — add your first with Quick capture.</p>');
+  }catch{setHtml('#wsGoal','<p class="muted">Goals unavailable right now.</p>');}
+  try{const r=await api('/api/integrations'); const i=r.integrations||{};
+    const pill=(name,on)=>'<span class="tool-pill '+(on?'on':'off')+'">'+(on?'●':'○')+' '+name+(on?' connected':' not connected')+'</span>';
+    const g=!!(i.google&&i.google.connected);
+    setHtml('#wsTools','<div class="tool-pills">'+pill('Gmail',g)+pill('Calendar',g)+pill('Drive',g)+pill('Spotify',!!(i.spotify&&i.spotify.connected))+pill('Facebook',!!(i.facebook&&i.facebook.connected))+pill('Places/Maps',!!(i.places&&i.places.connected))+'</div><p class="muted">'+(g?'Google tools read only what you ask for; nothing is sent or created without your approval of the exact draft.':'Connect Google to let Ripple check Gmail, Calendar and Drive for you.')+'</p>');
+  }catch{setHtml('#wsTools','<p class="muted">Tool status unavailable right now.</p>');}
 }
 
 async function renderGoals(v) {
+  const a=state.account||{};
   const { goals } = await api('/api/goals');
-  v.innerHTML = `<div class="panel"><h2>Goals &amp; follow-ups</h2>
-    <p class="muted">Track goals, job applications, bills and disputes. Deep Current will surface follow-up cards in chat when something is overdue, a bill is due within 3 days, or an application has waited 3+ days.</p>
-    <div class="row"><input id="gTitle" placeholder="Title, e.g. RoMac application"><select id="gType" style="width:auto"><option value="goal">Goal</option><option value="job">Job application</option><option value="bill">Bill</option><option value="dispute">Dispute</option></select><input id="gDue" type="date" style="width:auto"><button id="gAdd">Add</button></div></div>
+  let filter='open';
+  v.innerHTML = `<div class="panel"><h2>Goals &amp; follow-ups ${dcSyncTag(a)}</h2>
+    <p class="muted">${a.googleLinked?'Saved to your Google-linked account — they follow your sign-in across devices.':'Saved to a guest account in this browser — sign in with Google to sync them across devices.'} Deep Current surfaces follow-up cards in chat when something is overdue, a bill is due within 3 days, or an application has waited 3+ days.</p>
+    <div class="row"><input id="gTitle" placeholder="Title, e.g. RoMac application"><select id="gType" style="width:auto"><option value="goal">Goal</option><option value="job">Job application</option><option value="bill">Bill</option><option value="dispute">Dispute</option></select><input id="gDue" type="date" style="width:auto" aria-label="Due date"><button id="gAdd">Add</button></div>
+    <div class="row" style="margin-top:6px"><input id="gNotes" placeholder="Notes (optional) — facts Ripple should keep with this"></div>
+    <div class="row" style="margin-top:10px" role="group" aria-label="Filter goals">${['open','all','overdue','done'].map(f=>'<button class="ghost" data-gfilter="'+f+'">'+({open:'Open',all:'All',overdue:'⚠ Overdue',done:'Done'})[f]+'</button>').join('')}<span class="muted" id="gCount"></span></div></div>
     <div id="gList"></div>`;
-  const list = $('#gList');
-  goals.forEach(g => {
-    const d = document.createElement('div');
-    d.className = 'panel';
-    d.innerHTML = `<b>${esc(g.title)}</b> <span class="tag">${esc(g.type)}</span> <span class="muted">${esc(g.status)}${g.due_date ? ' · due ' + esc(g.due_date) : ''}</span>
-      <p class="muted">${esc(g.notes || '')}</p>
-      ${g.background_report ? '<pre style="white-space:pre-wrap">' + esc(g.background_report) + '</pre>' : ''}
-      ${g.advocate_draft ? '<pre style="white-space:pre-wrap">' + esc(g.advocate_draft) + '</pre>' : ''}
-      <div class="row"><button data-act="done">Mark done</button><button data-act="bg" class="ghost">Run background research</button><button data-act="adv" class="ghost">Draft complaint / appeal</button><button data-act="del" class="danger">Delete</button></div>`;
-    d.querySelector('[data-act="done"]').onclick = async () => { await api('/api/goals/' + g.id, { method: 'PATCH', body: JSON.stringify({ status: 'done' }) }); renderGoals(v); };
-    d.querySelector('[data-act="del"]').onclick = async () => { if (confirm('Delete this item?')) { await api('/api/goals/' + g.id, { method: 'DELETE' }); renderGoals(v); } };
-    d.querySelector('[data-act="bg"]').onclick = async (e) => { e.target.textContent = 'Working…'; await api('/api/goals/' + g.id + '/run-background', { method: 'POST', body: '{}' }); renderGoals(v); };
-    d.querySelector('[data-act="adv"]').onclick = async () => { const kind = prompt('Draft kind: complaint, refund, negotiation, or ban appeal?', 'complaint') || 'complaint'; await api('/api/goals/' + g.id + '/advocate', { method: 'POST', body: JSON.stringify({ kind }) }); renderGoals(v); };
-    list.appendChild(d);
-  });
-  $('#gAdd').onclick = async () => {
-    const title = $('#gTitle').value.trim(); if (!title) return;
-    await api('/api/goals', { method: 'POST', body: JSON.stringify({ title, type: $('#gType').value, due_date: $('#gDue').value || null }) });
-    renderGoals(v);
+  const draw=()=>{
+    const today=new Date(); today.setHours(0,0,0,0);
+    const isOverdue=g=>g.status!=='done'&&g.due_date&&new Date(g.due_date+'T00:00:00')<today;
+    const sorted=[...goals].sort((x,y)=>((x.status==='done')-(y.status==='done'))||(((x.due_date||'9999')<(y.due_date||'9999'))?-1:1));
+    const shown=sorted.filter(g=>filter==='all'||(filter==='open'&&g.status!=='done')||(filter==='done'&&g.status==='done')||(filter==='overdue'&&isOverdue(g)));
+    $('#gCount').textContent=shown.length+' shown · '+goals.filter(g=>g.status!=='done').length+' open · '+goals.filter(isOverdue).length+' overdue';
+    v.querySelectorAll('[data-gfilter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.gfilter===filter)));
+    const list=$('#gList'); list.innerHTML=shown.length?'':'<div class="panel"><p class="muted">'+(goals.length?'Nothing in this filter.':'No goals yet — add your first above. Try a goal, a job application, a bill or a dispute.')+'</p></div>';
+    shown.forEach(g=>{
+      const d=document.createElement('div'); d.className='panel';
+      d.innerHTML=`<b>${esc(g.title)}</b> <span class="tag">${esc(g.type)}</span> <span class="muted">${esc(g.status)}${g.due_date?' · '+esc(dcDueLabel(g.due_date)):''}</span>
+        ${g.notes?'<p class="muted">'+esc(g.notes)+'</p>':''}
+        ${g.background_report?'<pre class="ws-pre">'+esc(g.background_report)+'</pre>':''}
+        ${g.advocate_draft?'<pre class="ws-pre">'+esc(g.advocate_draft)+'</pre>':''}
+        <div class="row"><button data-act="toggle">${g.status==='done'?'Reopen':'Mark done'}</button><button data-act="edit" class="ghost">Edit</button><button data-act="bg" class="ghost">Run background research</button><button data-act="adv" class="ghost">Draft complaint / appeal</button><button data-act="del" class="danger">Delete</button></div>
+        <div class="g-edit" hidden><div class="row" style="margin-top:8px"><input data-e="title" value="${esc(g.title)}"><input data-e="due" type="date" style="width:auto" value="${esc(g.due_date||'')}"></div><div class="row" style="margin-top:6px"><input data-e="notes" placeholder="Notes" value="${esc(g.notes||'')}"><button data-act="save">Save</button></div></div>`;
+      d.querySelector('[data-act="toggle"]').onclick=async()=>{await api('/api/goals/'+g.id,{method:'PATCH',body:JSON.stringify({status:g.status==='done'?'active':'done'})});renderGoals(v);};
+      d.querySelector('[data-act="edit"]').onclick=()=>{const e=d.querySelector('.g-edit');e.hidden=!e.hidden;};
+      d.querySelector('[data-act="save"]').onclick=async()=>{await api('/api/goals/'+g.id,{method:'PATCH',body:JSON.stringify({title:d.querySelector('[data-e="title"]').value.trim()||g.title,due_date:d.querySelector('[data-e="due"]').value||null,notes:d.querySelector('[data-e="notes"]').value})});renderGoals(v);};
+      d.querySelector('[data-act="del"]').onclick=async()=>{if(confirm('Delete this item?')){await api('/api/goals/'+g.id,{method:'DELETE'});renderGoals(v);}};
+      d.querySelector('[data-act="bg"]').onclick=async(e)=>{e.target.textContent='Working…';e.target.disabled=true;try{await api('/api/goals/'+g.id+'/run-background',{method:'POST',body:'{}'});}finally{renderGoals(v);}};
+      d.querySelector('[data-act="adv"]').onclick=async()=>{const kind=prompt('Draft kind: complaint, refund, negotiation, or ban appeal?','complaint')||'complaint';await api('/api/goals/'+g.id+'/advocate',{method:'POST',body:JSON.stringify({kind})});renderGoals(v);};
+      list.appendChild(d);
+    });
   };
+  v.querySelectorAll('[data-gfilter]').forEach(b=>b.onclick=()=>{filter=b.dataset.gfilter;draw();});
+  const add=async()=>{const title=$('#gTitle').value.trim();if(!title){$('#gTitle').focus();return;}await api('/api/goals',{method:'POST',body:JSON.stringify({title,type:$('#gType').value,due_date:$('#gDue').value||null,notes:$('#gNotes').value.trim()})});renderGoals(v);};
+  $('#gAdd').onclick=add;
+  $('#gTitle').addEventListener('keydown',e=>{if(e.key==='Enter')add();});
+  draw();
 }
 async function renderMemory(v) {
+  const a=state.account||{};
   const { memories } = await api('/api/memory');
-  v.innerHTML = `<div class="panel"><h2>Memory</h2><p class="muted">Facts you save here are included in chat context. Edit by deleting and re-adding.</p>
-    <div class="row"><input id="mFact" placeholder="A fact to remember…"><button id="mAdd">Save memory</button></div><div id="mList"></div></div>`;
-  memories.forEach(m => {
-    const d = document.createElement('div');
-    d.className = 'row'; d.style.marginTop = '8px';
-    d.innerHTML = '<span>' + esc(m.fact) + '</span>';
-    const b = document.createElement('button'); b.className = 'ghost'; b.textContent = 'Delete';
-    b.onclick = async () => { await api('/api/memory/' + m.id, { method: 'DELETE' }); renderMemory(v); };
-    d.appendChild(b); $('#mList').appendChild(d);
-  });
-  $('#mAdd').onclick = async () => { const f = $('#mFact').value.trim(); if (!f) return; await api('/api/memory', { method: 'POST', body: JSON.stringify({ fact: f }) }); renderMemory(v); };
+  v.innerHTML = `<div class="panel"><h2>Memory ${dcSyncTag(a)}</h2>
+    <p class="muted">Facts you save here are included in chat context so Ripple remembers them. ${a.googleLinked?'Saved to your Google-linked account — they follow your sign-in across devices.':'Saved to a guest account in this browser — sign in with Google to sync them across devices.'} Only save what you are happy for Ripple to use; delete anything anytime.</p>
+    <div class="row"><input id="mFact" placeholder="A fact to remember, e.g. My dog is called Milo"><button id="mAdd">Save memory</button></div>
+    <div class="row" style="margin-top:8px">${['My name is…','I live in…','I am working on…','Remind me about…'].map(s=>'<button class="ghost" data-m-example="'+esc(s)+'">'+esc(s)+'</button>').join('')}</div>
+    <div class="row" style="margin-top:10px"><input id="mSearch" placeholder="Search your memory notes…" aria-label="Search memory notes"><span class="muted" id="mCount"></span></div>
+    <div id="mList"></div></div>`;
+  const draw=()=>{
+    const q=($('#mSearch').value||'').toLowerCase();
+    const shown=memories.filter(m=>!q||m.fact.toLowerCase().includes(q));
+    $('#mCount').textContent=memories.length+' note'+(memories.length===1?'':'s')+(q?' · '+shown.length+' matching':'');
+    const list=$('#mList');
+    list.innerHTML=shown.length?'':'<p class="muted" style="margin-top:10px">'+(memories.length?'No notes match that search.':'No memory notes yet — save your first fact above.')+'</p>';
+    shown.forEach(m=>{
+      const d=document.createElement('div'); d.className='row ws-item'; d.style.marginTop='8px';
+      d.innerHTML='<span>'+esc(m.fact)+'</span><span class="row"><button class="ghost" data-m-edit>Edit</button><button class="ghost" data-m-del>Delete</button></span>';
+      d.querySelector('[data-m-del]').onclick=async()=>{if(confirm('Delete this memory note?')){await api('/api/memory/'+m.id,{method:'DELETE'});renderMemory(v);}};
+      d.querySelector('[data-m-edit]').onclick=()=>{
+        d.innerHTML='<input data-m-input value="'+esc(m.fact)+'"><span class="row"><button data-m-save>Save</button><button class="ghost" data-m-cancel>Cancel</button></span>';
+        const inp=d.querySelector('[data-m-input]'); inp.focus();
+        const save=async()=>{const f=inp.value.trim();if(!f)return;await api('/api/memory/'+m.id,{method:'PATCH',body:JSON.stringify({fact:f})});renderMemory(v);};
+        d.querySelector('[data-m-save]').onclick=save;
+        inp.addEventListener('keydown',e=>{if(e.key==='Enter')save();});
+        d.querySelector('[data-m-cancel]').onclick=()=>renderMemory(v);
+      };
+      list.appendChild(d);
+    });
+  };
+  $('#mSearch').addEventListener('input',draw);
+  v.querySelectorAll('[data-m-example]').forEach(b=>b.onclick=()=>{$('#mFact').value=b.dataset.mExample.replace('…',' ');$('#mFact').focus();});
+  const add=async()=>{const f=$('#mFact').value.trim();if(!f){$('#mFact').focus();return;}await api('/api/memory',{method:'POST',body:JSON.stringify({fact:f})});renderMemory(v);};
+  $('#mAdd').onclick=add;
+  $('#mFact').addEventListener('keydown',e=>{if(e.key==='Enter')add();});
+  draw();
 }
 async function renderIntegrations(v) {
   const { integrations } = await api('/api/integrations');
-  const row = (name, st, action) => `<div class="panel"><b>${name}</b> — ${st.connected ? '<span class="tag">Connected</span>' : '<span class="muted">Not connected</span>'} ${st.note ? '<span class="muted">' + esc(st.note) + '</span>' : ''} ${action || ''}</div>`;
-  v.innerHTML = `<div class="panel"><h2>Integrations</h2><p class="muted">Connections are honest: anything not signed in shows “Not connected”. Nothing is sent or created without you approving the exact draft in chat first.</p></div>`
-    + row('Google (Gmail, Calendar, Drive)', integrations.google, integrations.google.connected ? '' : '<button class="ghost" id="gSignin">Sign in with Google</button>')
+  const pill=on=>on?'<span class="tag tag-sync">● Connected</span>':'<span class="tag tag-local">○ Not connected</span>';
+  const row=(name,st,what,action)=>`<div class="panel"><b>${name}</b> ${pill(!!st.connected)}<p class="muted">${what}${st.note?' '+esc(st.note):''}</p>${action||''}</div>`;
+  const g=!!integrations.google.connected;
+  v.innerHTML = `<div class="panel"><h2>Integrations</h2><p class="muted">Connections are honest: anything not signed in shows “Not connected”, and Deep Current never claims a tool works until it does. Reading is on your request; nothing is sent or created without you approving the exact draft in chat first.</p></div>`
+    + row('Google — Gmail, Calendar, Drive',integrations.google,
+        g?'Ripple can check your latest Gmail, your next 7 days of Calendar, and your Drive files when you ask. Drafts are shown to you first — sending or creating anything needs your approval of the exact draft.'
+         :'One Google sign-in connects Gmail (read + send after your approval), Calendar (read + create after your approval) and Drive (read). It also makes your chats, memory and goals account-synced.',
+        (g?'<div class="tool-pills"><span class="tool-pill on">● Gmail</span><span class="tool-pill on">● Calendar</span><span class="tool-pill on">● Drive</span></div>':'<button id="gSignin">Sign in with Google</button>'))
     + '<div id="gData"></div>'
-    + row('Spotify', integrations.spotify, integrations.spotify.connected ? '' : '<button class="ghost" data-oauth="spotify">Connect Spotify</button>')
-    + row('Facebook / Instagram / Messenger', integrations.facebook, integrations.facebook.connected ? '' : '<button class="ghost" data-oauth="facebook">Connect Facebook</button>')
-    + row('Places / Maps', integrations.places, integrations.places.connected ? '' : '<span class="muted">Owner adds the Google Places API key in Account settings.</span>')
-    + row('Stripe (read-only balance)', integrations.stripe, integrations.stripe.connected ? '' : '<span class="muted">Owner adds the Stripe secret key in Account settings.</span>')
-    + row('X', integrations.x, '');
+    + row('Spotify',integrations.spotify,'Connect your Spotify account so Ripple can work with your music.',integrations.spotify.connected?'':'<button class="ghost" data-oauth="spotify">Connect Spotify</button>')
+    + row('Facebook / Instagram / Messenger',integrations.facebook,'Connect Facebook for Page/profile features. Deep Current does not post anything without you.',integrations.facebook.connected?'':'<button class="ghost" data-oauth="facebook">Connect Facebook</button>')
+    + row('Places / Maps',integrations.places,'Place lookups powered by a Google Places key the owner adds in Account settings — this is not a sign-in for you, and there is nothing for you to connect here.','')
+    + row('Stripe (read-only balance)',integrations.stripe,'Owner-only, read-only balance check set up in Account settings. Your Premium payments are handled by Stripe checkout — Deep Current never sees your card number.','')
+    + row('X',integrations.x,'','');
   const gBtn = $('#gSignin');
   if (gBtn) gBtn.onclick = signInGoogle;
   v.querySelectorAll('[data-oauth]').forEach(b => b.onclick = async () => {
@@ -696,7 +814,7 @@ async function renderIntegrations(v) {
   });
   if (integrations.google.connected) {
     const gd = $('#gData');
-    gd.innerHTML = '<div class="panel"><h3>Your Google data</h3><div class="row"><button class="ghost" id="gmailBtn">Gmail — latest 10</button><button class="ghost" id="calBtn">Calendar — next 7 days</button><button class="ghost" id="driveBtn">Drive files</button></div><pre id="gOut" style="white-space:pre-wrap"></pre></div>';
+    gd.innerHTML = '<div class="panel"><h3>Your Google data</h3><p class="muted">Read-only lookups, only when you tap:</p><div class="row"><button class="ghost" id="gmailBtn">Gmail — latest 10</button><button class="ghost" id="calBtn">Calendar — next 7 days</button><button class="ghost" id="driveBtn">Drive files</button></div><pre id="gOut" class="ws-pre"></pre></div>';
     const show = (x) => { $('#gOut').textContent = JSON.stringify(x, null, 2); };
     const showErr = (e) => { $('#gOut').textContent = 'Could not load that: ' + (e && e.message ? e.message : e); };
     const load = async (path) => { $('#gOut').textContent = 'Loading…'; setRipple('searching'); try { show(await api(path)); setRipple('happy'); } catch (e) { showErr(e); setRipple('idle'); } };
@@ -711,6 +829,7 @@ function renderUpgrade(v) {
     // Play build: ONLY Google Play Billing, zero Stripe links / steering text.
     v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
       <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out.</p>
+      <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>no daily limit</b> — for people who chat with Ripple all day</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
       <div class="paywall">
         <div class="plan"><b>$4.99 / month</b><p class="muted">deep_current_premium_monthly — auto-renews monthly until cancelled.</p><button id="playMonthly">Subscribe — $4.99/mo</button></div>
         <div class="plan"><b>$49.99 / year</b><p class="muted">deep_current_premium_yearly — auto-renews yearly until cancelled.</p><button id="playYearly">Subscribe — $49.99/yr</button></div>
@@ -743,6 +862,7 @@ function renderUpgrade(v) {
   const link = (u) => u + '?client_reference_id=' + encodeURIComponent(a.id || '') + (a.email ? '&prefilled_email=' + encodeURIComponent(a.email) : '');
   v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
     <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out. ${a.premium ? '<span class="tag">Premium active</span>' : 'Free plan: 15 messages/day.'}</p>
+    <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>no daily limit</b> — for people who chat with Ripple all day</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
     ${a.googleLinked ? '' : '<p class="muted"><b>Sign in with Google first</b> so Premium stays tied to your account (not just this browser), then pay below with the same email.</p><div class="row"><button id="upgradeSignin">Sign in with Google</button></div>' }
     <div class="paywall">
       <div class="plan"><b>$4.99 / month</b><p class="muted">Monthly subscription — renews monthly until cancelled.</p><a href="${link(STRIPE_LINKS.monthly)}" target="_blank" rel="noopener">Subscribe — $4.99/mo</a></div>
