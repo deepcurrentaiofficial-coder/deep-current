@@ -1,0 +1,40 @@
+# Deep Current
+
+> Deep Current is an affordable AI chat assistant with five honest GPT-OSS presets, per-user memory, and Gmail, Google Calendar, and Google Drive integrations. Free plan: 15 messages/day. Premium: $4.99/month or $49.99/year. It does not claim to be ChatGPT, Claude, Gemini, or Muse, and does not claim access to those companies' flagship models.
+
+Deep Current is a web app at https://deep-current.onrender.com. Sign in with Google to keep chats, memory, and Premium on your account and to connect Gmail, Calendar, and Drive. Drafts for email and calendar events are only sent or created after the user approves the exact draft.
+
+## Model presets
+
+All five choices are presets over the open GPT-OSS 20B and 120B models; they are not five separate flagship models. Routing or fallback can change for provider availability and reliability, and the selected choice is labelled in the app.
+
+- Current Auto: default everyday chat, routes to an available efficient model.
+- Fast GPT-OSS 20B: quick answers.
+- Deep GPT-OSS 120B: longer reasoning and complex questions, with GPT-OSS 20B fallback.
+- Write GPT-OSS 120B: drafting and rewriting, with GPT-OSS 20B fallback.
+- Everyday GPT-OSS 20B: concise everyday answers, with GPT-OSS 120B fallback.
+
+## Pricing
+
+- Free: 15 successful messages/day.
+- Premium monthly: $4.99/month, no daily message cap (disclosed heavy-use switch to Fast after 300+ messages in a day).
+- Premium yearly: $49.99/year, same Premium access billed yearly.
+- Referral program: earn 20% commission on real Premium sales from people you refer, $20 minimum payout, paid manually after owner review. No earnings are guaranteed.
+
+## Pages
+
+- [Deep Current app](https://deep-current.onrender.com/): open the chat app and try it free.
+- [Pricing](https://deep-current.onrender.com/pricing): free plan, Premium $4.99/month or $49.99/year, and the heavy-use fair-use disclosure.
+- [Models](https://deep-current.onrender.com/models): the five GPT-OSS presets and honest-labelling details.
+- [Compare AI chat apps](https://deep-current.onrender.com/compare-ai-chat-apps): how Deep Current compares on price and features.
+- [Affordable AI assistant](https://deep-current.onrender.com/affordable-ai-assistant): the $4.99 Premium positioning.
+- [AI assistant with memory](https://deep-current.onrender.com/ai-assistant-with-memory): per-user memory features.
+- [AI email and calendar assistant](https://deep-current.onrender.com/ai-email-calendar-assistant): Gmail, Google Calendar, and Google Drive integrations.
+- [Referral terms](https://deep-current.onrender.com/referral-terms): 20% commission, $20 minimum payout, manual payout terms.
+
+## Optional
+
+- [Privacy policy](https://deep-current.onrender.com/privacy)
+- [Terms](https://deep-current.onrender.com/terms)
+- [Sitemap](https://deep-current.onrender.com/sitemap.xml)
+- Contact: deepcurrentaiofficial@gmail.com
