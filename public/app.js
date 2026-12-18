@@ -603,16 +603,17 @@ function speakText(text, onend) {
 }
 
 // ---------- Agent Workspace: personal-agent home (original Deep Current) ----------
-// Honest storage labels: chats/memory/goals live on the server tied to this
-// account (they follow a Google sign-in; a guest account lives in this
-// browser's cookie). Reminders/links/avatar/mode are device-local only.
+// Honest storage labels: chats/memory/goals/reminders/saved links live on
+// the server tied to this account (they follow a Google sign-in; a guest
+// account lives in this browser's cookie). Avatar/mode/voice stay
+// device-local. No background push notifications yet.
 function dcLocal(key){ try{return JSON.parse(localStorage.getItem(key)||'[]')}catch{return[]} }
 function dcSaveLocal(key,val){ localStorage.setItem(key,JSON.stringify(val.slice(0,50))) }
 function dcSyncTag(a){ return a&&a.googleLinked?'<span class="tag tag-sync">☁ Account-synced</span>':'<span class="tag tag-local">This browser</span>'; }
 function dcSyncLine(a){
   return a&&a.googleLinked
-    ? '☁ <b>Account-synced:</b> your chats, memory notes and goals are saved to your Google-linked Deep Current account, so they are here when you sign in on another device. Reminders, saved links, avatar and mode stay on this device for now — they do not sync yet.'
-    : '⚠ <b>This browser only right now:</b> your chats, memory notes and goals are saved to a guest account in this browser. Sign in with Google and they become account-synced, so you can pick them up on your phone or another computer. Reminders and saved links stay on this device either way.';
+    ? '☁ <b>Account-synced:</b> your chats, memory notes, goals, reminders and saved links are saved to your Google-linked Deep Current account, so they are here when you sign in on another device. Avatar, voice and Personality/Robot mode stay on this device.'
+    : '⚠ <b>This browser only right now:</b> your chats, memory notes, goals, reminders and saved links are saved to a guest account in this browser. Sign in with Google and they become account-synced, so you can pick them up on your phone or another computer.';
 }
 function dcDueLabel(due){
   if(!due) return '';
@@ -632,55 +633,95 @@ async function renderWorkspace(v){
   <div class="row"><button id="wsChat">💬 Open chat</button><button class="ghost" id="wsCall">🎙️ Talk to Ripple</button><button class="ghost" id="wsGoals">🎯 Goals & tasks</button><button class="ghost" id="wsMemory">🧠 Memory notes</button></div>
   <div class="usage-meter" aria-label="Daily message usage"><div class="usage-fill" style="width:${pct}%"></div></div>
   <p class="muted">${a.premium?'<span class="tag">Premium active</span> No daily message limit (high fair-use allowance).':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · <b>'+left+' left</b> · Premium $4.99/mo or $49.99/yr removes the daily limit.'}</p>
+  ${(!a.premium&&left<=3)?'<div class="sync-banner">⏳ <b>Almost out for today:</b> '+left+' free message'+(left===1?'':'s')+' left. Premium ($4.99/mo, $49.99/yr) removes the daily limit so Ripple never has to stop mid-plan. <div class="row" style="margin-top:8px"><button data-ws-nav="upgrade">Upgrade — $4.99/mo</button></div></div>':''}
+  <h3>☀️ Today</h3><div id="wsToday"><p class="muted">Loading your briefing…</p></div>
+  <div class="row"><button class="ghost" id="wsPlanDay">🗓️ Ask Ripple to plan my day</button><button class="ghost" id="wsExport">⬇ Export my workspace data</button></div>
+  <p class="muted" id="wsExportMsg">Export downloads a JSON file of your chats list, memory, goals, reminders and saved links — your data, take it anywhere.</p>
   <h3>⚡ Quick capture</h3>
-  <div class="row qc-row"><select id="wsQcType" style="width:auto" aria-label="Capture type"><option value="goal">🎯 Task / goal</option><option value="memory">🧠 Memory note</option><option value="reminder">⏰ Reminder (this device)</option></select><input id="wsQcText" placeholder="Type it, Ripple keeps it…" aria-label="Quick capture text"><button id="wsQcAdd">Save</button></div>
-  <p class="muted" id="wsQcMsg">Tasks and memory notes save to your ${a.googleLinked?'account (synced)':'guest account in this browser'}. Reminders save on this device only.</p></div>
+  <div class="row qc-row"><select id="wsQcType" style="width:auto" aria-label="Capture type"><option value="goal">🎯 Task / goal</option><option value="memory">🧠 Memory note</option><option value="reminder">⏰ Reminder</option></select><input id="wsQcText" placeholder="Type it, Ripple keeps it…" aria-label="Quick capture text"><button id="wsQcAdd">Save</button></div>
+  <p class="muted" id="wsQcMsg">Everything here saves to your ${a.googleLinked?'account (synced across devices)':'guest account in this browser — sign in with Google to sync it'}.</p></div>
   <div class="workspace-grid">
     <section class="panel ws-card"><h3>💬 Chats ${dcSyncTag(a)}</h3><div id="wsChats"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="chat">Continue chatting</button></section>
     <section class="panel ws-card"><h3>🧠 Memory notes ${dcSyncTag(a)}</h3><div id="wsMem"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="memory">Review memory</button></section>
     <section class="panel ws-card"><h3>🎯 Goals & tasks ${dcSyncTag(a)}</h3><div id="wsGoal"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="goals">Open goals</button></section>
     <section class="panel ws-card"><h3>🔌 Tools & integrations</h3><div id="wsTools"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="integrations">Manage tools</button></section>
-    <section class="panel ws-card"><h3>⏰ Reminders <span class="tag tag-local">This device only</span></h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto" aria-label="Reminder time"></div><div class="row" style="margin-top:6px"><button class="ghost" data-rem-quick="hour">In 1 hour</button><button class="ghost" data-rem-quick="tomorrow">Tomorrow 9am</button><button id="wsRemAdd">Add reminder</button></div><p class="muted">Saved on this device only — no background push notification yet, and they do not sync to other devices. They show here sorted by time; overdue ones are flagged.</p></section>
-    <section class="panel ws-card"><h3>🔗 Files & links <span class="tag tag-local">This device only</span></h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title (optional)"><input id="wsLinkUrl" placeholder="https://…"></div><div class="row" style="margin-top:6px"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on this device only. Google Drive files are in Integrations when Google is connected — those come from your Google account.</p></section>
+    <section class="panel ws-card"><h3>⏰ Reminders ${dcSyncTag(a)}</h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto" aria-label="Reminder time"></div><div class="row" style="margin-top:6px"><button class="ghost" data-rem-quick="hour">In 1 hour</button><button class="ghost" data-rem-quick="tomorrow">Tomorrow 9am</button><button id="wsRemAdd">Add reminder</button></div><p class="muted">Saved to your account${a.googleLinked?' and synced across devices':''}. No background push notification yet — overdue ones are flagged here and in Today, and Ripple can see them in chat when planning with you.</p></section>
+    <section class="panel ws-card"><h3>🔗 Files & links ${dcSyncTag(a)}</h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title (optional)"><input id="wsLinkUrl" placeholder="https://…"></div><div class="row" style="margin-top:6px"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on your account${a.googleLinked?' and sync across devices':''}. Google Drive files are in Integrations when Google is connected — those come from your Google account. File uploads are not built yet.</p></section>
     <section class="panel ws-card"><h3>⭐ Premium</h3>${a.premium?'<p class="muted">Premium is active on this account — no daily message limit.</p>':'<ul class="ws-list"><li>Free: 15 messages/day, all five GPT-OSS presets, memory, goals, Google tools</li><li>Premium: same everything, <b>no daily limit</b> (high fair-use allowance)</li><li>$4.99/month, or $49.99/year — yearly saves $9.89 vs paying monthly for a year</li><li>'+left+' free message'+(left===1?'':'s')+' left today</li></ul>'}<button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button></section>
-    <section class="panel ws-card"><h3>🗺️ Agent roadmap — honest status</h3><ul class="ws-list"><li>✅ Chat, memory, goals, follow-ups</li><li>✅ Gmail / Calendar / Drive when you connect Google</li><li>✅ Ripple voice call & dictation (device mic)</li><li>🛠️ Next: synced reminders, file uploads, scheduled agent jobs</li><li>🚫 Not yet: controlling your browser, phone or computer</li></ul><p class="muted">Deep Current will never claim a tool works until it actually does.</p></section>
+    <section class="panel ws-card"><h3>🗺️ Agent roadmap — honest status</h3><ul class="ws-list"><li>✅ Chat, memory, goals, follow-ups, Today briefing</li><li>✅ Account-synced reminders & saved links (Ripple sees them in chat)</li><li>✅ Gmail / Calendar / Drive when you connect Google</li><li>✅ Ripple voice call & dictation (device mic), data export</li><li>🛠️ Next: file uploads, scheduled agent jobs, push notifications</li><li>🚫 Not yet: controlling your browser, phone or computer</li></ul><p class="muted">Deep Current will never claim a tool works until it actually does.</p></section>
   </div>`;
   v.querySelectorAll('[data-ws-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.wsNav));
   $('#wsChat').onclick=()=>showView('chat'); $('#wsGoals').onclick=()=>showView('goals'); $('#wsMemory').onclick=()=>showView('memory');
   $('#wsCall').onclick=()=>{showView('chat'); const b=$('#callBtn'); if(b)b.click();};
   const wsSi=$('#wsSignin'); if(wsSi) wsSi.onclick=signInGoogle;
+  // One-time migration: reminders/links saved on this device by the older
+  // workspace move onto the account, then the device copies are cleared.
+  const migrateLocal=async()=>{
+    if(localStorage.getItem('dc_ws_migrated')==='1') return;
+    const rems=dcLocal('dc_reminders'), links=dcLocal('dc_links');
+    try{
+      for(const r of rems) if(r&&r.text) await api('/api/reminders',{method:'POST',body:JSON.stringify({text:r.text,remind_at:r.when||null})});
+      for(const l of links) if(l&&l.url) await api('/api/links',{method:'POST',body:JSON.stringify({title:l.title||'',url:l.url})});
+      localStorage.removeItem('dc_reminders'); localStorage.removeItem('dc_links');
+      localStorage.setItem('dc_ws_migrated','1');
+      if(rems.length||links.length){ const m=$('#wsQcMsg'); if(m)m.textContent='☁ Moved '+(rems.length+links.length)+' item(s) from this device onto your account — they sync now.'; }
+    }catch{ /* keep device copies; retry next visit */ }
+  };
   const qcSave=async()=>{
     const t=$('#wsQcText').value.trim(); const kind=$('#wsQcType').value; const msg=$('#wsQcMsg');
     if(!t){msg.textContent='Type something first, then tap Save.'; return;}
     try{
       if(kind==='goal'){ await api('/api/goals',{method:'POST',body:JSON.stringify({title:t,type:'goal'})}); msg.textContent='🎯 Saved as a task — see Goals & tasks.'; }
       else if(kind==='memory'){ await api('/api/memory',{method:'POST',body:JSON.stringify({fact:t})}); msg.textContent='🧠 Saved to memory — Ripple can use it in chat.'; }
-      else { const x=dcLocal('dc_reminders'); x.unshift({text:t,when:null}); dcSaveLocal('dc_reminders',x); msg.textContent='⏰ Reminder saved on this device (add a time in the Reminders card).'; drawRem(); }
+      else { await api('/api/reminders',{method:'POST',body:JSON.stringify({text:t})}); msg.textContent='⏰ Reminder saved to your account (add a time in the Reminders card).'; drawRem(); }
       $('#wsQcText').value='';
     }catch(e){ msg.textContent='Could not save: '+(e.message||'try again in a moment.'); }
   };
   $('#wsQcAdd').onclick=qcSave;
   $('#wsQcText').addEventListener('keydown',e=>{if(e.key==='Enter')qcSave();});
   const remWhenLabel=(r)=>{
-    if(!r.when) return 'no time set';
-    const d=new Date(r.when); const now=new Date();
+    if(!r.remind_at) return 'no time set';
+    const d=new Date(r.remind_at); const now=new Date();
     const sameDay=d.toDateString()===now.toDateString();
     const base=sameDay?('today '+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})):d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
     return (d<now?'⚠ overdue · ':'')+base;
   };
-  const drawRem=()=>{
-    const items=dcLocal('dc_reminders').map((r,i)=>({...r,_i:i})).sort((x,y)=>(x.when||'9999')<(y.when||'9999')?-1:1);
-    $('#wsRemList').innerHTML=items.length?items.map(r=>`<div class="row ws-item"><span>${esc(r.text)}<br><span class="muted">${esc(remWhenLabel(r))}</span></span><span class="row"><button class="ghost" data-rem-snooze="${r._i}" title="Push to tomorrow">+1 day</button><button class="ghost" data-rem-del="${r._i}">Done</button></span></div>`).join(''):'<p class="muted">No reminders yet — add one below, or use Quick capture.</p>';
-    v.querySelectorAll('[data-rem-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_reminders');x.splice(+b.dataset.remDel,1);dcSaveLocal('dc_reminders',x);drawRem();});
-    v.querySelectorAll('[data-rem-snooze]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_reminders');const r=x[+b.dataset.remSnooze];if(r){const d=r.when?new Date(r.when):new Date();d.setDate(d.getDate()+1);r.when=d.toISOString();dcSaveLocal('dc_reminders',x);drawRem();}});
+  const drawRem=async()=>{
+    const box=$('#wsRemList'); if(!box)return;
+    try{
+      const {reminders}=await api('/api/reminders');
+      const items=(reminders||[]).filter(r=>!r.done);
+      box.innerHTML=items.length?items.map(r=>`<div class="row ws-item"><span>${esc(r.text)}<br><span class="muted">${esc(remWhenLabel(r))}</span></span><span class="row"><button class="ghost" data-rem-snooze="${esc(r.id)}" data-rem-when="${esc(r.remind_at||'')}" title="Push to tomorrow">+1 day</button><button class="ghost" data-rem-del="${esc(r.id)}">Done</button></span></div>`).join(''):'<p class="muted">No reminders yet — add one below, or use Quick capture.</p>';
+      v.querySelectorAll('[data-rem-del]').forEach(b=>b.onclick=async()=>{await api('/api/reminders/'+b.dataset.remDel,{method:'PATCH',body:JSON.stringify({done:true})});drawRem();drawToday();});
+      v.querySelectorAll('[data-rem-snooze]').forEach(b=>b.onclick=async()=>{const d=b.dataset.remWhen?new Date(b.dataset.remWhen):new Date();d.setDate(d.getDate()+1);await api('/api/reminders/'+b.dataset.remSnooze,{method:'PATCH',body:JSON.stringify({remind_at:d.toISOString()})});drawRem();drawToday();});
+    }catch{ box.innerHTML='<p class="muted">Reminders unavailable right now.</p>'; }
   };
-  const drawLinks=()=>{
-    const items=dcLocal('dc_links');
-    $('#wsLinkList').innerHTML=items.length?items.map((r,i)=>{let host='';try{host=new URL(r.url).hostname;}catch{}return `<div class="row ws-item"><span><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title||host||r.url)}</a>${host&&r.title?'<br><span class="muted">'+esc(host)+'</span>':''}</span><button class="ghost" data-link-del="${i}">Remove</button></div>`;}).join(''):'<p class="muted">No saved links yet.</p>';
-    v.querySelectorAll('[data-link-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_links');x.splice(+b.dataset.linkDel,1);dcSaveLocal('dc_links',x);drawLinks();});
+  const drawLinks=async()=>{
+    const box=$('#wsLinkList'); if(!box)return;
+    try{
+      const {links}=await api('/api/links');
+      const items=links||[];
+      box.innerHTML=items.length?items.map(r=>{let host='';try{host=new URL(r.url).hostname;}catch{}return `<div class="row ws-item"><span><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title||host||r.url)}</a>${host&&r.title?'<br><span class="muted">'+esc(host)+'</span>':''}</span><button class="ghost" data-link-del="${esc(r.id)}">Remove</button></div>`;}).join(''):'<p class="muted">No saved links yet.</p>';
+      v.querySelectorAll('[data-link-del]').forEach(b=>b.onclick=async()=>{await api('/api/links/'+b.dataset.linkDel,{method:'DELETE'});drawLinks();});
+    }catch{ box.innerHTML='<p class="muted">Saved links unavailable right now.</p>'; }
   };
-  drawRem(); drawLinks();
-  const addRem=()=>{const t=$('#wsRemText').value.trim(); if(!t){$('#wsRemText').focus();return;} const x=dcLocal('dc_reminders'); x.unshift({text:t,when:$('#wsRemWhen').value?new Date($('#wsRemWhen').value).toISOString():null}); dcSaveLocal('dc_reminders',x); $('#wsRemText').value=''; $('#wsRemWhen').value=''; drawRem();};
+  const drawToday=async()=>{
+    const box=$('#wsToday'); if(!box)return null;
+    try{
+      const w=await api('/api/workspace'); const c=w.counts||{};
+      const bits=[];
+      if(c.goalsOverdue) bits.push('⚠ '+c.goalsOverdue+' overdue goal'+(c.goalsOverdue===1?'':'s'));
+      if(c.goalsDueSoon) bits.push('📅 '+c.goalsDueSoon+' due within 3 days');
+      if(c.remindersOverdue) bits.push('⏰ '+c.remindersOverdue+' overdue reminder'+(c.remindersOverdue===1?'':'s'));
+      if(!bits.length) bits.push(c.goalsOpen||c.remindersOpen?'✅ Nothing overdue — you are on top of it.':'🌱 Nothing scheduled yet — quick-capture your first task or reminder below.');
+      const next=[...(w.nextReminders||[]).map(r=>'⏰ '+r.text+' ('+remWhenLabel(r)+')'),...(w.nextGoals||[]).map(g=>'🎯 '+g.title+(g.due_date?' — '+dcDueLabel(g.due_date):''))].slice(0,4);
+      box.innerHTML='<p>'+bits.map(esc).join(' · ')+'</p>'+(next.length?'<ul class="ws-list">'+next.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'')+'<p class="muted">'+c.chats+' chats · '+c.memories+' memory notes · '+c.goalsOpen+' open goals · '+c.remindersOpen+' reminders · '+c.links+' saved links</p>';
+      return w;
+    }catch{ box.innerHTML='<p class="muted">Briefing unavailable right now.</p>'; return null; }
+  };
+  await migrateLocal();
+  drawRem(); drawLinks(); drawToday();
+  const addRem=async()=>{const t=$('#wsRemText').value.trim(); if(!t){$('#wsRemText').focus();return;} try{await api('/api/reminders',{method:'POST',body:JSON.stringify({text:t,remind_at:$('#wsRemWhen').value?new Date($('#wsRemWhen').value).toISOString():null})});}catch(e){alert(e.message||'Could not save reminder.');return;} $('#wsRemText').value=''; $('#wsRemWhen').value=''; drawRem(); drawToday();};
   $('#wsRemAdd').onclick=addRem;
   $('#wsRemText').addEventListener('keydown',e=>{if(e.key==='Enter')addRem();});
   v.querySelectorAll('[data-rem-quick]').forEach(b=>b.onclick=()=>{
@@ -691,9 +732,31 @@ async function renderWorkspace(v){
     $('#wsRemWhen').value=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
     $('#wsRemText').focus();
   });
-  const addLink=()=>{let u=$('#wsLinkUrl').value.trim(); if(!u){$('#wsLinkUrl').focus();return;} if(!/^https?:\/\//i.test(u))u='https://'+u; const x=dcLocal('dc_links'); if(x.some(r=>r.url===u)){$('#wsLinkUrl').value='';return;} x.unshift({title:$('#wsLinkTitle').value.trim(),url:u}); dcSaveLocal('dc_links',x); $('#wsLinkTitle').value=''; $('#wsLinkUrl').value=''; drawLinks();};
+  const addLink=async()=>{const u=$('#wsLinkUrl').value.trim(); if(!u){$('#wsLinkUrl').focus();return;} try{await api('/api/links',{method:'POST',body:JSON.stringify({title:$('#wsLinkTitle').value.trim(),url:u})});}catch(e){alert(e.message||'Could not save link.');return;} $('#wsLinkTitle').value=''; $('#wsLinkUrl').value=''; drawLinks(); drawToday();};
   $('#wsLinkAdd').onclick=addLink;
   $('#wsLinkUrl').addEventListener('keydown',e=>{if(e.key==='Enter')addLink();});
+  const planBtn=$('#wsPlanDay');
+  if(planBtn) planBtn.onclick=async()=>{
+    const w=await drawToday();
+    const items=[];
+    if(w){ for(const r of (w.nextReminders||[])) items.push('reminder: '+r.text+(r.remind_at?' at '+new Date(r.remind_at).toLocaleString():''));
+           for(const g of (w.nextGoals||[])) items.push('goal: '+g.title+(g.due_date?' due '+g.due_date:'')); }
+    showView('chat');
+    const inp=$('#input');
+    if(inp){ inp.value=items.length?('Plan my day around these from my workspace: '+items.join('; ')+'. Give me a simple order to do them in.'):'Help me plan my day. Ask me what I have on, then give me a simple order to do things in.'; inp.focus(); }
+  };
+  const expBtn=$('#wsExport');
+  if(expBtn) expBtn.onclick=async()=>{
+    const msg=$('#wsExportMsg');
+    try{
+      const data=await api('/api/workspace/export');
+      const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+      const url=URL.createObjectURL(blob); const aEl=document.createElement('a');
+      aEl.href=url; aEl.download='deep-current-workspace.json'; document.body.appendChild(aEl); aEl.click(); aEl.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),4000);
+      if(msg)msg.textContent='⬇ Exported — check your downloads for deep-current-workspace.json.';
+    }catch(e){ if(msg)msg.textContent='Export failed: '+(e.message||'try again in a moment.'); }
+  };
   const setHtml=(id,h)=>{const e=$(id); if(e)e.innerHTML=h;};
   try{const r=await api('/api/conversations'); const cs=r.conversations||[];
     setHtml('#wsChats',cs.length?'<p class="muted">'+cs.length+' saved chat'+(cs.length===1?'':'s')+' — tap one to reopen:</p>'+cs.slice(0,3).map(c=>'<div class="row ws-item"><button class="ghost ws-chat-link" data-ws-conv="'+esc(c.id)+'">💬 '+esc(c.title||'Chat')+'</button></div>').join(''):'<p class="muted">No saved chats yet — start one.</p>');

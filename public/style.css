@@ -158,3 +158,16 @@ button[aria-pressed="true"]{background:var(--teal);color:#fff}
   #composer{gap:6px;padding:8px}.controls{gap:6px;padding:6px 8px}
   .msg{max-width:100%}
 }
+
+/* Agent Workspace 3: Today briefing + synced reminders/links, mobile */
+#wsToday p{margin:6px 0;line-height:1.55}
+.workspace-hero h3{margin:14px 0 6px}
+.ws-item>span:first-child{min-width:0;overflow-wrap:anywhere}
+@media(max-width:700px){
+  .workspace-hero .row button{flex:1 1 100%}
+  .ws-item{flex-direction:column;align-items:stretch;gap:6px}
+  .ws-item .row button{flex:1 1 0}
+  #wsToday .ws-list{padding-left:18px}
+  aside .ghost{text-align:left}
+  .site-footer{max-height:64px;overflow-y:auto}
+}

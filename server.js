@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS referral_codes (user_id TEXT PRIMARY KEY, code TEXT N
 CREATE TABLE IF NOT EXISTS referrals (referred_user_id TEXT PRIMARY KEY, referrer_user_id TEXT NOT NULL, code TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS referral_earnings (id TEXT PRIMARY KEY, referrer_user_id TEXT NOT NULL, referred_user_id TEXT NOT NULL, claim_id TEXT UNIQUE, sale_cents INTEGER NOT NULL, commission_cents INTEGER NOT NULL, commission_percent INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 CREATE TABLE IF NOT EXISTS site_feedback (id TEXT PRIMARY KEY, user_id TEXT, email TEXT, like TEXT DEFAULT '', audience TEXT DEFAULT 'visitor', worked TEXT DEFAULT '', fix TEXT DEFAULT '', page TEXT DEFAULT '/', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, text TEXT NOT NULL, remind_at TEXT, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS saved_links (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT DEFAULT '', url TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS referral_payouts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'requested', note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 `);
 // referral columns on older DBs
@@ -522,6 +524,14 @@ async function handleChat(req, res, user) {
   const sysParts = [PERSONAS[personaKey], mode.instruction];
   if (MODELS[modelKey]?.instruction) sysParts.push(MODELS[modelKey].instruction);
   if (mems.length) sysParts.push('Things to remember about this user:\n- ' + mems.join('\n- '));
+  try {
+    const openGoals = db.prepare("SELECT title,type,due_date FROM goals WHERE user_id=? AND status<>'done' ORDER BY (due_date IS NULL), due_date ASC LIMIT 8").all(user.id);
+    const openRems = db.prepare("SELECT text,remind_at FROM reminders WHERE user_id=? AND done=0 ORDER BY (remind_at IS NULL), remind_at ASC LIMIT 8").all(user.id);
+    const wsLines = [];
+    for (const g of openGoals) wsLines.push(`- [${g.type}] ${g.title}${g.due_date ? ' (due ' + g.due_date + ')' : ''}`);
+    for (const r of openRems) wsLines.push(`- [reminder] ${r.text}${r.remind_at ? ' (at ' + r.remind_at + ')' : ''}`);
+    if (wsLines.length) sysParts.push("The user's open goals/tasks and reminders in their Deep Current workspace (use them when relevant, e.g. planning their day; do not invent others, and do not claim you can send push notifications):\n" + wsLines.join('\n'));
+  } catch {}
   if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
   const messages = [{ role: 'system', content: sysParts.join('\n\n') },
     ...history.map(m => ({ role: m.role, content: m.content })),
@@ -606,6 +616,8 @@ function linkGoogleUser(user, profile, tok) {
     db.prepare('UPDATE conversations SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE memories SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE goals SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE reminders SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE saved_links SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE tokens SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     // Carry first-touch referral attribution into the merged account (unless
     // the Google account already has one, or it would become self-referral).
@@ -838,6 +850,102 @@ const server = http.createServer(async (req, res) => {
         ].join('\n');
         db.prepare('UPDATE goals SET background_report=?, updated_at=? WHERE id=?').run(report, nowISO(), seg[2]);
         return sendJSON(res, 200, { report });
+      }
+
+      // ---- Agent Workspace: account-synced reminders + saved links ----
+      // Stored server-side tied to the account: a Google-linked account
+      // follows the sign-in across devices; a guest account lives in this
+      // browser's cookie. No push notifications are sent (honest label in UI).
+      if (method === 'GET' && p === '/api/reminders') {
+        const rows = db.prepare('SELECT id,text,remind_at,done,created_at FROM reminders WHERE user_id=? ORDER BY done ASC, (remind_at IS NULL), remind_at ASC, created_at DESC').all(user.id);
+        return sendJSON(res, 200, { reminders: rows.map(r => ({ ...r, done: !!r.done })) });
+      }
+      if (method === 'POST' && p === '/api/reminders') {
+        const b = await readBody(req);
+        const text = String(b.text || '').trim().slice(0, 300);
+        if (!text) return sendJSON(res, 400, { error: 'Type what to remind you about first.' });
+        let when = null;
+        if (b.remind_at) { const d = new Date(b.remind_at); if (!isNaN(d)) when = d.toISOString(); }
+        const n = db.prepare('SELECT COUNT(*) AS n FROM reminders WHERE user_id=? AND done=0').get(user.id).n;
+        if (n >= 100) return sendJSON(res, 400, { error: 'Reminder list is full (100 open) — mark some done first.' });
+        const id = uid();
+        db.prepare('INSERT INTO reminders(id,user_id,text,remind_at) VALUES(?,?,?,?)').run(id, user.id, text, when);
+        return sendJSON(res, 200, { id });
+      }
+      if ((method === 'PATCH' || method === 'PUT') && seg[1] === 'reminders' && seg[2]) {
+        const b = await readBody(req);
+        const cur = db.prepare('SELECT * FROM reminders WHERE id=? AND user_id=?').get(seg[2], user.id);
+        if (!cur) return sendJSON(res, 404, { error: 'Not found.' });
+        let when = cur.remind_at;
+        if (b.remind_at !== undefined) { when = null; if (b.remind_at) { const d = new Date(b.remind_at); if (!isNaN(d)) when = d.toISOString(); } }
+        db.prepare('UPDATE reminders SET text=?, remind_at=?, done=? WHERE id=? AND user_id=?')
+          .run(b.text ? String(b.text).trim().slice(0, 300) : cur.text, when, b.done !== undefined ? (b.done ? 1 : 0) : cur.done, seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (method === 'DELETE' && seg[1] === 'reminders' && seg[2]) {
+        db.prepare('DELETE FROM reminders WHERE id=? AND user_id=?').run(seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (method === 'GET' && p === '/api/links') {
+        return sendJSON(res, 200, { links: db.prepare('SELECT id,title,url,created_at FROM saved_links WHERE user_id=? ORDER BY created_at DESC').all(user.id) });
+      }
+      if (method === 'POST' && p === '/api/links') {
+        const b = await readBody(req);
+        let url = String(b.url || '').trim();
+        if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+        let parsed; try { parsed = new URL(url); } catch { return sendJSON(res, 400, { error: 'That does not look like a valid link.' }); }
+        if (!['http:', 'https:'].includes(parsed.protocol)) return sendJSON(res, 400, { error: 'Only http/https links can be saved.' });
+        url = parsed.toString().slice(0, 1000);
+        const dupe = db.prepare('SELECT id FROM saved_links WHERE user_id=? AND url=?').get(user.id, url);
+        if (dupe) return sendJSON(res, 200, { id: dupe.id, duplicate: true });
+        const n = db.prepare('SELECT COUNT(*) AS n FROM saved_links WHERE user_id=?').get(user.id).n;
+        if (n >= 100) return sendJSON(res, 400, { error: 'Saved-links list is full (100) — remove some first.' });
+        const id = uid();
+        db.prepare('INSERT INTO saved_links(id,user_id,title,url) VALUES(?,?,?,?)').run(id, user.id, String(b.title || '').trim().slice(0, 160), url);
+        return sendJSON(res, 200, { id });
+      }
+      if (method === 'DELETE' && seg[1] === 'links' && seg[2]) {
+        db.prepare('DELETE FROM saved_links WHERE id=? AND user_id=?').run(seg[2], user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
+      // One-call workspace summary for the Today briefing (fast on mobile).
+      if (method === 'GET' && p === '/api/workspace') {
+        const day = nyDay();
+        const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
+        const goals = db.prepare('SELECT id,type,title,status,due_date,created_at FROM goals WHERE user_id=?').all(user.id);
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const open = goals.filter(g => g.status !== 'done');
+        const overdue = open.filter(g => g.due_date && new Date(g.due_date + 'T00:00:00') < today);
+        const dueSoon = open.filter(g => g.due_date && (new Date(g.due_date + 'T00:00:00') - today) / 86400000 >= 0 && (new Date(g.due_date + 'T00:00:00') - today) / 86400000 <= 3);
+        const rems = db.prepare('SELECT id,text,remind_at FROM reminders WHERE user_id=? AND done=0 ORDER BY (remind_at IS NULL), remind_at ASC').all(user.id);
+        const nowMs = Date.now();
+        return sendJSON(res, 200, {
+          premium: !!user.premium, googleLinked: !!user.google_sub,
+          usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY,
+          counts: {
+            chats: db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE user_id=?').get(user.id).n,
+            memories: db.prepare('SELECT COUNT(*) AS n FROM memories WHERE user_id=?').get(user.id).n,
+            goalsOpen: open.length, goalsOverdue: overdue.length, goalsDueSoon: dueSoon.length,
+            remindersOpen: rems.length,
+            remindersOverdue: rems.filter(r => r.remind_at && new Date(r.remind_at).getTime() < nowMs).length,
+            links: db.prepare('SELECT COUNT(*) AS n FROM saved_links WHERE user_id=?').get(user.id).n,
+          },
+          nextGoals: open.slice().sort((x, y) => ((x.due_date || '9999') < (y.due_date || '9999') ? -1 : 1)).slice(0, 3),
+          nextReminders: rems.slice(0, 3),
+          integrations: connectedProviders(user.id),
+        });
+      }
+      // Export everything the user saved (their data, one JSON download).
+      if (method === 'GET' && p === '/api/workspace/export') {
+        return sendJSON(res, 200, {
+          exportedAt: new Date().toISOString(), app: 'Deep Current',
+          account: { email: user.email || null, premium: !!user.premium, googleLinked: !!user.google_sub },
+          conversations: db.prepare('SELECT id,title,created_at,updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC').all(user.id),
+          memories: db.prepare('SELECT fact,created_at FROM memories WHERE user_id=? ORDER BY created_at ASC').all(user.id),
+          goals: db.prepare('SELECT type,title,status,due_date,notes,created_at FROM goals WHERE user_id=? ORDER BY created_at DESC').all(user.id),
+          reminders: db.prepare('SELECT text,remind_at,done,created_at FROM reminders WHERE user_id=? ORDER BY created_at DESC').all(user.id),
+          savedLinks: db.prepare('SELECT title,url,created_at FROM saved_links WHERE user_id=? ORDER BY created_at DESC').all(user.id),
+        });
       }
       // Honest-feedback poll (3 questions, anonymous, no signup).
       if (method === 'POST' && p === '/api/feedback') {
@@ -1150,6 +1258,8 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM conversations WHERE user_id=?').run(id);
         db.prepare('DELETE FROM memories WHERE user_id=?').run(id);
         db.prepare('DELETE FROM goals WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM reminders WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM saved_links WHERE user_id=?').run(id);
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reports WHERE user_id=?').run(id);
         db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);
@@ -1162,7 +1272,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
         db.prepare('DELETE FROM users WHERE id=?').run(id);
         res.setHeader('Set-Cookie', 'dc_session=; HttpOnly; Path=/; Max-Age=0');
-        return sendJSON(res, 200, { ok: true, message: 'Your account and its chats, memories, goals and connected tokens were deleted. Premium billing is cancelled separately in Google Play or Stripe.' });
+        return sendJSON(res, 200, { ok: true, message: 'Your account and its chats, memories, goals, reminders, saved links and connected tokens were deleted. Premium billing is cancelled separately in Google Play or Stripe.' });
       }
       if (method === 'POST' && p === '/api/delete-request') {
         const b = await readBody(req);
