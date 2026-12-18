@@ -2,10 +2,10 @@
 const $ = (s) => document.querySelector(s);
 const state = { convId: null, account: null, platform: 'web' };
 const STRIPE_LINKS = {
-  monthly: 'https://buy.stripe.com/fZu3cvcfG1EP7k57PC4Vy05',
-  yearly: 'https://buy.stripe.com/dRm6oHcfG2IT9sd8TG4Vy06',
-  once499: 'https://buy.stripe.com/7sY8wPdjK1EP33P8TG4Vy04',
-  once4999: 'https://buy.stripe.com/3cIbJ15Ri1EPawhgm84Vy07',
+  monthly: 'https://buy.stripe.com/8x2aEXfrS97h7k5c5S4Vy08',
+  yearly: 'https://buy.stripe.com/cNi4gz2F6erB7k5c5S4Vy09',
+  once499: 'https://buy.stripe.com/bJe28r5Ri97h9sdc5S4Vy0a',
+  once4999: 'https://buy.stripe.com/8x214ncfG3MXgUF1re4Vy0b',
 };
 function detectPlatform() {
   const q = new URLSearchParams(location.search);
