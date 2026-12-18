@@ -26,6 +26,7 @@ async function refreshAccount() {
   const a = state.account;
   $('#usageLine').textContent = a.premium ? 'Premium — no daily limit' : `Free: ${a.usedToday}/${a.freePerDay} messages today`;
   const ws = $('#welcomeSignin'); if (ws) ws.hidden = !!a.googleLinked;
+  const mp = $('#mobilePremiumBtn'); if (mp) mp.innerHTML = a.premium ? '⭐<span>Premium ✓</span>' : '⭐<span>Premium $4.99</span>';
 }
 // Ripple — living water avatar states. Idle always moves like water.
 // thinking = AI replying, searching = web research / Gmail / Calendar / Drive,
@@ -323,6 +324,7 @@ async function loadFollowups() {
   } catch {}
 }
 function showView(name) {
+  document.querySelectorAll('[data-nav]').forEach(b => { if (b.dataset.nav === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (name === 'chat') { $('#view-chat').classList.remove('hidden'); $('#view').classList.remove('active'); return; }
   $('#view-chat').classList.add('hidden');
   const v = $('#view'); v.classList.add('active');
@@ -630,7 +632,7 @@ async function renderWorkspace(v){
   v.innerHTML=`<div class="panel workspace-hero"><h2>🌊 Agent Workspace</h2>
   <p>Your Deep Current home base: chats, memory, goals, reminders, saved links, tools and Ripple voice in one place. Models are honestly labeled GPT-OSS 120B / 20B presets — see <a href="/models">Models</a>. Personality mode is the default.</p>
   <div class="sync-banner">${dcSyncLine(a)} ${a.googleLinked?'':'<div class="row" style="margin-top:8px"><button id="wsSignin">Sign in with Google to sync</button></div>'}</div>
-  <div class="row"><button id="wsChat">💬 Open chat</button><button class="ghost" id="wsCall">🎙️ Talk to Ripple</button><button class="ghost" id="wsGoals">🎯 Goals & tasks</button><button class="ghost" id="wsMemory">🧠 Memory notes</button></div>
+  <div class="row"><button id="wsChat">💬 Open chat</button><button class="ghost" id="wsCall">🎙️ Talk to Ripple</button><button class="ghost" id="wsGoals">🎯 Goals & tasks</button><button class="ghost" id="wsMemory">🧠 Memory notes</button><button class="ghost" data-ws-nav="account">👤 Account</button></div>
   <div class="usage-meter" aria-label="Daily message usage"><div class="usage-fill" style="width:${pct}%"></div></div>
   <p class="muted">${a.premium?'<span class="tag">Premium active</span> No daily message limit (high fair-use allowance).':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · <b>'+left+' left</b> · Premium $4.99/mo or $49.99/yr removes the daily limit.'}</p>
   ${(!a.premium&&left<=3)?'<div class="sync-banner">⏳ <b>Almost out for today:</b> '+left+' free message'+(left===1?'':'s')+' left. Premium ($4.99/mo, $49.99/yr) removes the daily limit so Ripple never has to stop mid-plan. <div class="row" style="margin-top:8px"><button data-ws-nav="upgrade">Upgrade — $4.99/mo</button></div></div>':''}
@@ -758,21 +760,27 @@ async function renderWorkspace(v){
     }catch(e){ if(msg)msg.textContent='Export failed: '+(e.message||'try again in a moment.'); }
   };
   const setHtml=(id,h)=>{const e=$(id); if(e)e.innerHTML=h;};
+  // Cards load in parallel (was 4 sequential round-trips on a cold server).
+  await Promise.all([(async()=>{
   try{const r=await api('/api/conversations'); const cs=r.conversations||[];
     setHtml('#wsChats',cs.length?'<p class="muted">'+cs.length+' saved chat'+(cs.length===1?'':'s')+' — tap one to reopen:</p>'+cs.slice(0,3).map(c=>'<div class="row ws-item"><button class="ghost ws-chat-link" data-ws-conv="'+esc(c.id)+'">💬 '+esc(c.title||'Chat')+'</button></div>').join(''):'<p class="muted">No saved chats yet — start one.</p>');
     v.querySelectorAll('[data-ws-conv]').forEach(b=>b.onclick=async()=>{showView('chat'); await openConv(b.dataset.wsConv);});
   }catch{setHtml('#wsChats','<p class="muted">Chats unavailable right now.</p>');}
+  })(),(async()=>{
   try{const r=await api('/api/memory'); const ms=r.memories||[];
     setHtml('#wsMem',ms.length?'<p class="muted">'+ms.length+' memory note'+(ms.length===1?'':'s')+' Ripple can use in chat. Latest:</p><ul class="ws-list">'+ms.slice(-2).reverse().map(m=>'<li>'+esc(m.fact)+'</li>').join('')+'</ul>':'<p class="muted">No memory notes yet — save a fact Ripple should remember.</p>');
   }catch{setHtml('#wsMem','<p class="muted">Memory unavailable right now.</p>');}
+  })(),(async()=>{
   try{const r=await api('/api/goals'); const g=r.goals||[]; const open=g.filter(x=>x.status!=='done').sort((x,y)=>(x.due_date||'9999')<(y.due_date||'9999')?-1:1);
     setHtml('#wsGoal',g.length?'<p class="muted">'+open.length+' open of '+g.length+' goals/tasks.</p>'+(open.length?'<ul class="ws-list">'+open.slice(0,3).map(x=>'<li>'+esc(x.title)+(x.due_date?' — '+esc(dcDueLabel(x.due_date)):'')+'</li>').join('')+'</ul>':'<p class="muted">All done 🎉</p>'):'<p class="muted">No goals yet — add your first with Quick capture.</p>');
   }catch{setHtml('#wsGoal','<p class="muted">Goals unavailable right now.</p>');}
+  })(),(async()=>{
   try{const r=await api('/api/integrations'); const i=r.integrations||{};
     const pill=(name,on)=>'<span class="tool-pill '+(on?'on':'off')+'">'+(on?'●':'○')+' '+name+(on?' connected':' not connected')+'</span>';
     const g=!!(i.google&&i.google.connected);
     setHtml('#wsTools','<div class="tool-pills">'+pill('Gmail',g)+pill('Calendar',g)+pill('Drive',g)+pill('Spotify',!!(i.spotify&&i.spotify.connected))+pill('Facebook',!!(i.facebook&&i.facebook.connected))+pill('Places/Maps',!!(i.places&&i.places.connected))+'</div><p class="muted">'+(g?'Google tools read only what you ask for; nothing is sent or created without your approval of the exact draft.':'Connect Google to let Ripple check Gmail, Calendar and Drive for you.')+'</p>');
   }catch{setHtml('#wsTools','<p class="muted">Tool status unavailable right now.</p>');}
+  })()]);
 }
 
 async function renderGoals(v) {
@@ -1094,7 +1102,7 @@ $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); 
 $('#input').addEventListener('input', () => { if ($('#input').value.trim()) setRipple('listening'); });
 $('#ripple').addEventListener('click', () => { if (rippleState === 'sleeping') setRipple('waking'); else setRipple('happy'); });
 const cab = $('#customizeAvatarBtn'); if (cab) cab.onclick = () => showView('avatar');
-const ncb = $('#newChat'); if (ncb) ncb.onclick = () => { state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); };
+document.querySelectorAll('#newChat, #mobileNewChat').forEach(b => b.onclick = () => { state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); const inp = $('#input'); if (inp) inp.focus(); });
 document.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => showView(b.dataset.nav));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 (async () => {
@@ -1117,7 +1125,6 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   applyMode();
   initRipple3D();
   setRipple('idle');
-  try { await loadConvs(); } catch {}
-  await loadFollowups();
+  await Promise.allSettled([loadConvs(), loadFollowups()]);
   if (q.get('view') === 'upgrade') { history.replaceState({}, '', '/'); showView('upgrade'); }
 })();

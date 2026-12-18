@@ -8,6 +8,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { DatabaseSync } = require('node:sqlite');
 
 // ---------- binary assets (text-only repo workaround) ----------
@@ -456,9 +457,31 @@ function connectedProviders(userId) {
 // ---------- static ----------
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
-function serveFile(res, file, code = 200) {
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 }); res.end('Not found'); return; }
-  const ext=path.extname(file); const cache=(ext==='.html')?'no-cache':'public, max-age=86400, stale-while-revalidate=604800'; res.writeHead(code, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache, 'Content-Length': fs.statSync(file).size });
+const GZIP_EXT = new Set(['.html', '.js', '.css', '.txt', '.xml', '.json', '.webmanifest', '.svg']);
+const gzipCache = new Map(); // file -> {mtimeMs, size, buf} compressed once, reused
+function serveFile(req, res, file, code = 200) {
+  let st;
+  try { st = fs.statSync(file); } catch { st = null; }
+  if (!st || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 }); res.end('Not found'); return; }
+  const ext = path.extname(file);
+  const versioned = /[?&]v=/.test(req.url || '');
+  const cache = (ext === '.html' || path.basename(file) === 'sw.js') ? 'no-cache'
+    : versioned ? 'public, max-age=31536000, immutable'
+    : 'public, max-age=86400, stale-while-revalidate=604800';
+  const etag = '"' + st.size.toString(36) + '-' + Math.floor(st.mtimeMs).toString(36) + '"';
+  const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache, ETag: etag, Vary: 'Accept-Encoding' };
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  if (GZIP_EXT.has(ext) && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    let hit = gzipCache.get(file);
+    if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
+      hit = { mtimeMs: st.mtimeMs, size: st.size, buf: zlib.gzipSync(fs.readFileSync(file), { level: 9 }) };
+      gzipCache.set(file, hit);
+    }
+    headers['Content-Encoding'] = 'gzip'; headers['Content-Length'] = hit.buf.length;
+    res.writeHead(code, headers); return res.end(hit.buf);
+  }
+  headers['Content-Length'] = st.size;
+  res.writeHead(code, headers);
   fs.createReadStream(file).pipe(res);
 }
 const ASSETLINKS = { relation: ['delegate_permission/common.handle_all_urls', 'delegate_permission/common.use_as_origin'], target: { namespace: 'android_app', package_name: 'com.deepcurrent.app', sha256_cert_fingerprints: ['REPLACE-WITH-PLAY-APP-SIGNING-SHA256'] } };
@@ -653,13 +676,13 @@ const server = http.createServer(async (req, res) => {
     if (method === 'GET' && p === '/manifest.webmanifest') {
       return sendJSON(res, 200, { name: 'Deep Current', short_name: 'Deep Current', description: 'AI chat with five honest model presets (GPT-OSS 20B/120B), memory, goals and Google integrations.', start_url: '/', display: 'standalone', background_color: '#06283f', theme_color: '#06283f', icons: [{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' }] });
     }
-    if (method === 'GET' && p === '/sw.js') return serveFile(res, path.join(PUBLIC_DIR, 'sw.js'));
+    if (method === 'GET' && p === '/sw.js') return serveFile(req, res, path.join(PUBLIC_DIR, 'sw.js'));
     if (method === 'GET' && p === '/.well-known/assetlinks.json') return sendJSON(res, 200, [ASSETLINKS]);
     if (method === 'GET' && (p === '/privacy' || p === '/terms' || p === '/delete-account')) {
       const f = p === '/privacy' ? 'privacy.html' : p === '/terms' ? 'terms.html' : 'delete-account.html';
-      return serveFile(res, path.join(PUBLIC_DIR, f));
+      return serveFile(req, res, path.join(PUBLIC_DIR, f));
     }
-    if (method === 'GET' && p === '/referral-terms') return serveFile(res, path.join(PUBLIC_DIR, 'referral-terms.html'));
+    if (method === 'GET' && p === '/referral-terms') return serveFile(req, res, path.join(PUBLIC_DIR, 'referral-terms.html'));
     if (method === 'GET' && p.startsWith('/r/')) {
       const code = decodeURIComponent(p.slice(3)).trim().toUpperCase();
       const known = /^DC-[A-F0-9]{8}$/.test(code) && db.prepare('SELECT code FROM referral_codes WHERE code=?').get(code);
@@ -676,8 +699,8 @@ const server = http.createServer(async (req, res) => {
       '/pricing': 'pricing.html',
       '/models': 'models.html',
     };
-    if (method === 'GET' && SEO_PAGES[p]) return serveFile(res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
-    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261217-connfix1'}); return res.end('ok'); }
+    if (method === 'GET' && SEO_PAGES[p]) return serveFile(req, res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
+    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-mobileperf1'}); return res.end('ok'); }
 
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
     // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)
@@ -1289,8 +1312,8 @@ const server = http.createServer(async (req, res) => {
     if (method === 'GET') {
       let fp = path.join(PUBLIC_DIR, decodeURIComponent(p));
       if (p === '/') fp = path.join(PUBLIC_DIR, 'index.html');
-      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) return serveFile(res, fp);
-      if (!p.startsWith('/api/')) return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
+      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) return serveFile(req, res, fp);
+      if (!p.startsWith('/api/')) return serveFile(req, res, path.join(PUBLIC_DIR, 'index.html'));
     }
     res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 });
     res.end('Not found');

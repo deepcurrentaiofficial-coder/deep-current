@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="google-site-verification" content="U-mMnIL4TvTHVABav4t7zXQyqVVrz-BjMaAQSm9Rtos" />
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Deep Current — Personal AI Agent</title>
 <meta name="description" content="Deep Current: AI chat with five honest model presets, memory, goals and Google integrations. Free 15 messages a day. Premium $4.99/month.">
 <meta name="theme-color" content="#06283f">
@@ -15,7 +15,7 @@
 <meta name="twitter:card" content="summary">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png">
-<link rel="stylesheet" href="/style.css?v=20261217-agentworkspace3">
+<link rel="stylesheet" href="/style.css?v=20261218-mobileperf1">
 </head>
 <body>
 <div id="app">
@@ -56,6 +56,7 @@
           <button class="ghost" data-starter="Write a short, friendly email for me">Write an email</button>
           <button class="ghost" data-starter="Explain something complicated in simple terms">Explain it simply</button>
           <button id="welcomeSignin">Sign in with Google</button>
+          <button class="ghost" data-nav="workspace">🌊 Agent Workspace</button>
           <button class="ghost" data-upgrade="1">Premium $4.99/mo</button>
         </div>
       </div></div>
@@ -103,8 +104,15 @@
     <section id="view"></section>
   </main>
 </div>
+<nav class="mobile-nav" aria-label="Main">
+  <button class="ghost" data-nav="chat" aria-current="page">💬<span>Chat</span></button>
+  <button class="ghost" data-nav="workspace">🌊<span>Workspace</span></button>
+  <button class="ghost" data-nav="goals">🎯<span>Goals</span></button>
+  <button class="ghost" data-nav="upgrade" id="mobilePremiumBtn">⭐<span>Premium $4.99</span></button>
+  <button class="ghost" id="mobileNewChat">＋<span>New</span></button>
+</nav>
 <footer class="muted site-footer"><a href="/compare-ai-chat-apps">Compare AI chat apps</a> · <a href="/pricing">Pricing</a> · <a href="/models">Models</a> · <a href="/ai-assistant-with-memory">Memory</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Use</a> · <a href="/delete-account">Delete my account</a> · Deep Current — five model presets, one $4.99 subscription</footer>
-<script src="/app.js?v=20261217-agentworkspace3"></script>
+<script src="/app.js?v=20261218-mobileperf1"></script>
 <script src="/feedback.js?v=20261215-feedback" defer></script>
 </body>
 </html>
