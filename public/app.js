@@ -1182,12 +1182,27 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
     study: 'Quiz me on a topic I choose — ask me the topic and my level first, then ask one question at a time',
     write: 'Help me write something — ask me what it is, who it is for, and the tone I want, then draft it',
   };
-  const tryStarter = TRY_STARTERS[String(q.get('try') || '').toLowerCase()];
-  if (tryStarter) {
+  // Own-property + string check: ?try=constructor / ?try=__proto__ must be
+  // ignored like any unknown value, not resolved via the prototype chain.
+  const tryKey = String(q.get('try') || '').trim().toLowerCase();
+  const tryStarter = Object.prototype.hasOwnProperty.call(TRY_STARTERS, tryKey) ? TRY_STARTERS[tryKey] : null;
+  if (typeof tryStarter === 'string' && tryStarter) {
     history.replaceState({}, '', '/');
     showView('chat');
-    const inp = $('#input'); inp.value = tryStarter;
-    const st = $('#rippleStatus'); if (st) st.textContent = 'Starter ready below — edit it if you like, then tap Send. Free: 15 messages a day.';
-    inp.focus(); inp.scrollIntoView({ block: 'center' });
+    const inp = $('#input');
+    if (inp) {
+      inp.value = tryStarter;
+      const st = $('#rippleStatus'); if (st) st.textContent = 'Starter ready below — edit it if you like, then tap Send. Free: 15 messages a day.';
+      const hint = $('#tryHint');
+      if (hint) {
+        hint.hidden = false;
+        const sendBtn = $('#send');
+        if (sendBtn) sendBtn.addEventListener('click', () => { hint.hidden = true; }, { once: true });
+      }
+      // Desktop: focus so Enter sends. Touch: don't pop the keyboard or
+      // jump-scroll on landing — just bring the composer into view.
+      if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) inp.focus();
+      else inp.scrollIntoView({ block: 'nearest' });
+    }
   }
 })();

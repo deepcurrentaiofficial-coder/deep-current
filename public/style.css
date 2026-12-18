@@ -101,6 +101,7 @@ header.top .sub{color:var(--muted);font-size:13px}
 .msg .sources{font-size:13px;margin-top:8px}
 #followups{padding:8px 16px;display:flex;flex-direction:column;gap:6px}
 .followup{background:#3b2f00;border:1px solid #a16207;border-radius:8px;padding:8px 10px;font-size:14px}
+.try-hint{margin:8px 12px 0;padding:8px 12px;border:1px solid var(--teal);border-radius:8px;background:var(--panel);font-size:14px}
 #composer{display:flex;gap:8px;padding:12px;border-top:1px solid var(--border);background:var(--navy);align-items:center;flex-wrap:wrap}
 #composer input{flex:1;min-width:200px}
 .controls{display:flex;gap:8px;padding:8px 12px;border-top:1px solid var(--border);background:var(--navy);flex-wrap:wrap;align-items:center}
