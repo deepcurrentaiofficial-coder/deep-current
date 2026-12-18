@@ -672,7 +672,7 @@ async function renderWorkspace(v){
     <section class="panel ws-card"><h3>🔌 Tools & integrations</h3><div id="wsTools"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="integrations">Manage tools</button></section>
     <section class="panel ws-card"><h3>⏰ Reminders ${dcSyncTag(a)}</h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto" aria-label="Reminder time"></div><div class="row" style="margin-top:6px"><button class="ghost" data-rem-quick="hour">In 1 hour</button><button class="ghost" data-rem-quick="tomorrow">Tomorrow 9am</button><button id="wsRemAdd">Add reminder</button></div><p class="muted">Saved to your account${a.googleLinked?' and synced across devices':''}. No background push notification yet — overdue ones are flagged here and in Today, and Ripple can see them in chat when planning with you.</p></section>
     <section class="panel ws-card"><h3>🔗 Files & links ${dcSyncTag(a)}</h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title (optional)"><input id="wsLinkUrl" placeholder="https://…"></div><div class="row" style="margin-top:6px"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on your account${a.googleLinked?' and sync across devices':''}. Google Drive files are in Integrations when Google is connected — those come from your Google account. File uploads are not built yet.</p></section>
-    <section class="panel ws-card"><h3>⭐ Premium</h3>${a.premium?'<p class="muted">Premium is active on this account — no daily message limit.</p>':'<ul class="ws-list"><li>Free: 15 messages/day, all five GPT-OSS presets, memory, goals, Google tools</li><li>Premium: same everything, <b>no daily limit</b> (high fair-use allowance)</li><li>$4.99/month, or $49.99/year — yearly saves $9.89 vs paying monthly for a year</li><li>'+left+' free message'+(left===1?'':'s')+' left today</li></ul>'}<button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button></section>
+    <section class="panel ws-card"><h3>⭐ Premium</h3>${a.premium?'<p class="muted">Premium is active on this account — no daily message limit.</p>':'<ul class="ws-list"><li>Free: 15 messages/day, all five GPT-OSS presets, memory, goals, Google tools</li><li>Premium: same everything, <b>no daily limit</b> (high fair-use allowance)</li><li>$4.99/month, or $49.99/year — yearly saves $9.89 vs paying monthly for a year</li><li>'+left+' free message'+(left===1?'':'s')+' left today</li></ul>'}<div class="row"><button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button><button class="ghost" data-share="1">🔗 Invite a friend</button></div><p class="muted">Friends get 15 free messages a day. If they buy Premium through your link, you earn 20% (paid manually, $20 minimum).</p></section>
     <section class="panel ws-card"><h3>🗺️ Agent roadmap — honest status</h3><ul class="ws-list"><li>✅ Chat, memory, goals, follow-ups, Today briefing</li><li>✅ Account-synced reminders & saved links (Ripple sees them in chat)</li><li>✅ Gmail / Calendar / Drive when you connect Google</li><li>✅ Ripple voice call & dictation (device mic), data export</li><li>🛠️ Next: file uploads, scheduled agent jobs, push notifications</li><li>🚫 Not yet: controlling your browser, phone or computer</li></ul><p class="muted">Deep Current will never claim a tool works until it actually does.</p></section>
   </div>`;
   v.querySelectorAll('[data-ws-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.wsNav));
@@ -986,7 +986,7 @@ async function renderAccount(v) {
     const money = c => '$' + (c/100).toFixed(2);
     box.innerHTML = `<div class="panel"><h3>Refer &amp; earn</h3>
       <p class="muted">Share your link. When someone you referred buys Premium and the payment is confirmed, you earn ${r.commissionPercent}% as pending earnings. Payouts are reviewed and paid manually (minimum ${money(r.minPayoutCents)}) — never automatically. <a href="/referral-terms" target="_blank">Referral terms (draft)</a></p>
-      <div class="row"><input id="refLink" readonly value="${esc(r.link)}" style="max-width:340px"><button id="refCopy">Copy link</button></div>
+      <div class="row"><input id="refLink" readonly value="${esc(r.link)}" style="max-width:340px"><button id="refCopy">Copy link</button><button class="ghost" data-share="1">🔗 Share…</button></div>
       <p>Code <b>${esc(r.code)}</b> · Signups: <b>${r.signups}</b> · Premium sales: <b>${r.premiumSales}</b><br>
       Pending earnings: <b>${money(r.pendingCents)}</b> · Paid: <b>${money(r.paidCents)}</b></p>
       ${r.events.length ? '<p class="muted">' + r.events.map(e => `${esc(e.created_at)} — sale ${money(e.sale_cents)}, you earn ${money(e.commission_cents)} (${e.commission_percent}%) · ${esc(e.status)}`).join('<br>') + '</p>' : '<p class="muted">No referred Premium sales yet.</p>'}
@@ -1045,6 +1045,19 @@ async function renderAccount(v) {
     } catch {} })();
   }
 }
+
+// ---------- Share loop (share1): native share sheet, referral link when
+// available so a friend's Premium purchase credits the sharer (20%, manual
+// payout — see Account > Refer & earn). Falls back to copying the link.
+let dcRefLink = null;
+async function shareDeepCurrent(btn) {
+  if (!dcRefLink) { try { const r = await api('/api/referral/me'); if (r && r.link) dcRefLink = r.link; } catch {} }
+  const url = dcRefLink || 'https://deep-current.onrender.com/?utm_source=share&utm_medium=app&utm_campaign=friend';
+  const text = 'Deep Current — personal AI agent with memory, goals and Google tools. Free 15 messages a day, no card. Premium is $4.99/month.';
+  if (navigator.share) { try { await navigator.share({ title: 'Deep Current — Personal AI Agent', text, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(text + ' ' + url); if (btn) { const o = btn.textContent; btn.textContent = 'Link copied ✓'; setTimeout(() => { btn.textContent = o; }, 2500); } }
+  catch { prompt('Copy your Deep Current share link:', url); }
+}
 async function signInGoogle() {
   try { const { url } = await api('/api/auth/google/url'); location.href = url; }
   catch (e) { alert(e.message); }
@@ -1054,6 +1067,8 @@ document.addEventListener('click', async (e) => {
   const starter = e.target.closest('[data-starter]');
   if (starter) { $('#input').value = starter.dataset.starter; send(); return; }
   if (e.target.closest('#welcomeSignin')) { signInGoogle(); return; }
+  const shareBtn = e.target.closest('[data-share]');
+  if (shareBtn) { shareDeepCurrent(shareBtn); return; }
   const sp = e.target.closest('[data-speak]');
   if (sp) { const msg = sp.closest('.msg'); const label = sp.textContent; sp.textContent = '🔊 Playing…'; const t0 = Date.now(); let done = false; const restore = () => { if (done) return; const left = 3000 - (Date.now() - t0); if (left > 0) { setTimeout(restore, left); return; } done = true; sp.textContent = label; }; speakText(msg ? msg.firstElementChild.textContent : '', restore); setTimeout(restore, 12000); return; }
   const b = e.target.closest('[data-report]');
