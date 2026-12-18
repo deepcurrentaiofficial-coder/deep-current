@@ -188,3 +188,18 @@ button[aria-pressed="true"]{background:var(--teal);color:#fff}
   #messages{padding:12px}
   .welcome .row button{flex:1 1 42%}
 }
+
+/* Mobile History drawer (20261218-history1): past chats + free-message count
+   were only in the sidebar, which is hidden on phones. */
+#historyDrawer{position:fixed;inset:0;z-index:60}
+#historyDrawer[hidden]{display:none}
+#historyBackdrop{position:absolute;inset:0;width:100%;height:100%;background:rgba(2,16,26,.62);border:none;border-radius:0;padding:0;cursor:pointer}
+.history-panel{position:absolute;left:0;top:0;height:100%;height:100dvh;width:min(86vw,340px);background:var(--navy);border-right:1px solid var(--border);padding:14px calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));display:flex;flex-direction:column;gap:10px;overflow:hidden}
+.history-head{display:flex;align-items:center;justify-content:space-between;font-size:17px}
+.history-head button{padding:4px 12px}
+#drawerUsage{margin:0;line-height:1.5}
+#mobileConvList{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+#mobileConvList .conv{min-height:44px;align-items:center}
+#mobileConvList .conv>span{min-width:0;overflow-wrap:anywhere}
+#mobileConvList .conv .del{min-width:40px;min-height:40px;font-size:18px}
+.history-note{margin:0;font-size:13px;line-height:1.5}

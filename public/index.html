@@ -15,7 +15,7 @@
 <meta name="twitter:card" content="summary">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png">
-<link rel="stylesheet" href="/style.css?v=20261218-mobileperf1">
+<link rel="stylesheet" href="/style.css?v=20261218-history1">
 </head>
 <body>
 <div id="app">
@@ -104,15 +104,27 @@
     <section id="view"></section>
   </main>
 </div>
+<div id="historyDrawer" hidden>
+  <button id="historyBackdrop" aria-label="Close chat history"></button>
+  <div class="history-panel" role="dialog" aria-modal="true" aria-label="Your chats">
+    <div class="history-head"><b>Your chats</b><button id="historyClose" class="ghost" aria-label="Close chat history">✕</button></div>
+    <p class="muted" id="drawerUsage">Free: 15 messages a day</p>
+    <button id="drawerPremiumBtn" data-upgrade="1">⭐ Premium $4.99/mo — no daily limit</button>
+    <button id="drawerNewChat" class="ghost">+ New chat</button>
+    <div id="mobileConvList"></div>
+    <p class="muted history-note">Sign in with Google (in Workspace) to keep these chats on your account across devices.</p>
+  </div>
+</div>
 <nav class="mobile-nav" aria-label="Main">
   <button class="ghost" data-nav="chat" aria-current="page">💬<span>Chat</span></button>
+  <button class="ghost" id="mobileHistoryBtn" aria-haspopup="dialog" aria-expanded="false">🕘<span>History</span></button>
   <button class="ghost" data-nav="workspace">🌊<span>Workspace</span></button>
   <button class="ghost" data-nav="goals">🎯<span>Goals</span></button>
-  <button class="ghost" data-nav="upgrade" id="mobilePremiumBtn">⭐<span>Premium $4.99</span></button>
+  <button class="ghost" data-nav="upgrade" id="mobilePremiumBtn">⭐<span>Premium</span></button>
   <button class="ghost" id="mobileNewChat">＋<span>New</span></button>
 </nav>
 <footer class="muted site-footer"><a href="/compare-ai-chat-apps">Compare AI chat apps</a> · <a href="/pricing">Pricing</a> · <a href="/models">Models</a> · <a href="/ai-assistant-with-memory">Memory</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Use</a> · <a href="/delete-account">Delete my account</a> · Deep Current — five model presets, one $4.99 subscription</footer>
-<script src="/app.js?v=20261218-mobileperf1"></script>
+<script src="/app.js?v=20261218-history1"></script>
 <script src="/feedback.js?v=20261215-feedback" defer></script>
 </body>
 </html>

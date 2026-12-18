@@ -26,7 +26,10 @@ async function refreshAccount() {
   const a = state.account;
   $('#usageLine').textContent = a.premium ? 'Premium — no daily limit' : `Free: ${a.usedToday}/${a.freePerDay} messages today`;
   const ws = $('#welcomeSignin'); if (ws) ws.hidden = !!a.googleLinked;
-  const mp = $('#mobilePremiumBtn'); if (mp) mp.innerHTML = a.premium ? '⭐<span>Premium ✓</span>' : '⭐<span>Premium $4.99</span>';
+  const mp = $('#mobilePremiumBtn'); if (mp) mp.innerHTML = a.premium ? '⭐<span>Premium ✓</span>' : '⭐<span>Premium</span>';
+  const du = $('#drawerUsage');
+  if (du) { const left = Math.max(0, (a.freePerDay || 15) - (a.usedToday || 0)); du.textContent = a.premium ? 'Premium — no daily limit' : `Free: ${a.usedToday}/${a.freePerDay} today · ${left} left` + (left <= 3 ? ' — Premium $4.99/mo removes the daily limit' : ''); }
+  const dp = $('#drawerPremiumBtn'); if (dp) dp.hidden = !!a.premium;
 }
 // Ripple — living water avatar states. Idle always moves like water.
 // thinking = AI replying, searching = web research / Gmail / Calendar / Drive,
@@ -79,23 +82,43 @@ function addMsg(role, content, meta) {
   $('#messages').scrollTop = $('#messages').scrollHeight;
   return d;
 }
-async function loadConvs() {
-  const { conversations } = await api('/api/conversations');
-  const list = $('#convList');
+// Chat history lives in the desktop sidebar AND the mobile History drawer
+// (the sidebar is hidden on phones, so without the drawer past chats and the
+// free-message count were unreachable on mobile).
+function renderConvList(list, conversations) {
+  if (!list) return;
   list.innerHTML = '';
+  if (!conversations.length) { const e = document.createElement('p'); e.className = 'muted'; e.textContent = 'No chats yet — send your first message and it will show up here.'; list.appendChild(e); return; }
   conversations.forEach(c => {
     const d = document.createElement('div');
     d.className = 'conv' + (c.id === state.convId ? ' active' : '');
     d.innerHTML = '<span>' + esc(c.title) + '</span>';
     const del = document.createElement('button');
-    del.className = 'del'; del.textContent = '×'; del.title = 'Delete chat';
-    del.onclick = async (e) => { e.stopPropagation(); if (confirm('Delete this chat?')) { await api('/api/conversations/' + c.id, { method: 'DELETE' }); state.convId = null; $('#messages').innerHTML = ''; loadConvs(); } };
+    del.className = 'del'; del.textContent = '×'; del.title = 'Delete chat'; del.setAttribute('aria-label', 'Delete chat: ' + (c.title || ''));
+    del.onclick = async (e) => { e.stopPropagation(); if (confirm('Delete this chat?')) { await api('/api/conversations/' + c.id, { method: 'DELETE' }); if (state.convId === c.id) { state.convId = null; $('#messages').innerHTML = ''; } loadConvs(); } };
     d.appendChild(del);
     d.onclick = () => openConv(c.id);
     list.appendChild(d);
   });
 }
+async function loadConvs() {
+  const { conversations } = await api('/api/conversations');
+  renderConvList($('#convList'), conversations);
+  renderConvList($('#mobileConvList'), conversations);
+}
+function closeHistory() {
+  const dr = $('#historyDrawer'); if (dr) dr.hidden = true;
+  const b = $('#mobileHistoryBtn'); if (b) b.setAttribute('aria-expanded', 'false');
+}
+async function openHistory() {
+  const dr = $('#historyDrawer'); if (!dr) return;
+  dr.hidden = false;
+  const b = $('#mobileHistoryBtn'); if (b) b.setAttribute('aria-expanded', 'true');
+  const c = $('#historyClose'); if (c) c.focus();
+  try { await Promise.allSettled([loadConvs(), refreshAccount()]); } catch {}
+}
 async function openConv(id) {
+  closeHistory(); showView('chat');
   state.convId = id;
   $('#messages').innerHTML = '';
   const { messages } = await api('/api/conversations/' + id + '/messages');
@@ -1027,7 +1050,7 @@ async function signInGoogle() {
   catch (e) { alert(e.message); }
 }
 document.addEventListener('click', async (e) => {
-  if (e.target.closest('[data-upgrade]')) { showView('upgrade'); return; }
+  if (e.target.closest('[data-upgrade]')) { closeHistory(); showView('upgrade'); return; }
   const starter = e.target.closest('[data-starter]');
   if (starter) { $('#input').value = starter.dataset.starter; send(); return; }
   if (e.target.closest('#welcomeSignin')) { signInGoogle(); return; }
@@ -1102,7 +1125,11 @@ $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); 
 $('#input').addEventListener('input', () => { if ($('#input').value.trim()) setRipple('listening'); });
 $('#ripple').addEventListener('click', () => { if (rippleState === 'sleeping') setRipple('waking'); else setRipple('happy'); });
 const cab = $('#customizeAvatarBtn'); if (cab) cab.onclick = () => showView('avatar');
-document.querySelectorAll('#newChat, #mobileNewChat').forEach(b => b.onclick = () => { state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); const inp = $('#input'); if (inp) inp.focus(); });
+document.querySelectorAll('#newChat, #mobileNewChat, #drawerNewChat').forEach(b => b.onclick = () => { closeHistory(); state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); const inp = $('#input'); if (inp) inp.focus(); });
+const mhb = $('#mobileHistoryBtn'); if (mhb) mhb.onclick = openHistory;
+const hc = $('#historyClose'); if (hc) hc.onclick = closeHistory;
+const hb = $('#historyBackdrop'); if (hb) hb.onclick = closeHistory;
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeHistory(); });
 document.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => showView(b.dataset.nav));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 (async () => {
