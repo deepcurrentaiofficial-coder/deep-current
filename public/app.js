@@ -326,7 +326,7 @@ function showView(name) {
   if (name === 'chat') { $('#view-chat').classList.remove('hidden'); $('#view').classList.remove('active'); return; }
   $('#view-chat').classList.add('hidden');
   const v = $('#view'); v.classList.add('active');
-  ({ goals: renderGoals, memory: renderMemory, integrations: renderIntegrations, upgrade: renderUpgrade, avatar: renderAvatar, account: renderAccount }[name] || (() => {}))(v);
+  ({ workspace: renderWorkspace, goals: renderGoals, memory: renderMemory, integrations: renderIntegrations, upgrade: renderUpgrade, avatar: renderAvatar, account: renderAccount }[name] || (() => {}))(v);
 }
 // ---------- Avatars & voices (like Muse: pick one, customize it, pick a voice) ----------
 const AVATARS = [
@@ -601,6 +601,41 @@ function speakText(text, onend) {
   u.onend = doneOnce; u.onerror = doneOnce;
   speechSynthesis.speak(u);
 }
+
+// ---------- Agent Workspace: personal-agent home (original Deep Current) ----------
+function dcLocal(key){ try{return JSON.parse(localStorage.getItem(key)||'[]')}catch{return[]} }
+function dcSaveLocal(key,val){ localStorage.setItem(key,JSON.stringify(val.slice(0,50))) }
+async function renderWorkspace(v){
+  const a=state.account||{premium:false,usedToday:0,freePerDay:15};
+  v.innerHTML=`<div class="panel workspace-hero"><h2>🌊 Agent Workspace</h2>
+  <p>Your Deep Current home base: chats, memory, goals, reminders, saved links, tools and Ripple voice in one place. Models are honestly labeled GPT-OSS 120B / 20B presets — see <a href="/models">Models</a>.</p>
+  <div class="row"><button id="wsChat">💬 Open chat</button><button class="ghost" id="wsCall">🎙️ Talk to Ripple</button><button class="ghost" id="wsGoals">🎯 Goals & tasks</button><button class="ghost" id="wsMemory">🧠 Memory notes</button></div>
+  <p class="muted">${a.premium?'<span class="tag">Premium active</span> No daily message limit.':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · Premium $4.99/mo or $49.99/yr removes the daily limit.'} Personality mode is the default.</p></div>
+  <div class="workspace-grid">
+    <section class="panel ws-card"><h3>💬 Chats</h3><p class="muted" id="wsChats">Loading…</p><button class="ghost" data-ws-nav="chat">Continue chatting</button></section>
+    <section class="panel ws-card"><h3>🧠 Memory notes</h3><p class="muted" id="wsMem">Loading…</p><button class="ghost" data-ws-nav="memory">Review memory</button></section>
+    <section class="panel ws-card"><h3>🎯 Goals & tasks</h3><p class="muted" id="wsGoal">Loading…</p><button class="ghost" data-ws-nav="goals">Open goals</button></section>
+    <section class="panel ws-card"><h3>🔌 Tools & integrations</h3><p class="muted" id="wsTools">Loading…</p><button class="ghost" data-ws-nav="integrations">Manage tools</button></section>
+    <section class="panel ws-card"><h3>⏰ Reminders <span class="tag">this device</span></h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto"><button id="wsRemAdd">Add</button></div><p class="muted">Saved on this device only for now — not a background push notification yet.</p></section>
+    <section class="panel ws-card"><h3>🔗 Files & links <span class="tag">this device</span></h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title"><input id="wsLinkUrl" placeholder="https://…"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on this device. Google Drive files are in Integrations when connected.</p></section>
+    <section class="panel ws-card"><h3>⭐ Premium</h3><p class="muted">${a.premium?'Premium is active on this account.':'Free stays 15 messages/day. Premium is $4.99/month or $49.99/year, with a high fair-use allowance.'}</p><button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button></section>
+    <section class="panel ws-card"><h3>🗺️ Agent roadmap — honest status</h3><ul class="ws-list"><li>✅ Chat, memory, goals, follow-ups</li><li>✅ Gmail / Calendar / Drive when you connect Google</li><li>✅ Ripple voice call & dictation (device mic)</li><li>🛠️ Next: synced reminders, file uploads, scheduled agent jobs</li><li>🚫 Not yet: controlling your browser, phone or computer</li></ul><p class="muted">Deep Current will never claim a tool works until it actually does.</p></section>
+  </div>`;
+  v.querySelectorAll('[data-ws-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.wsNav));
+  $('#wsChat').onclick=()=>showView('chat'); $('#wsGoals').onclick=()=>showView('goals'); $('#wsMemory').onclick=()=>showView('memory');
+  $('#wsCall').onclick=()=>{showView('chat'); const b=$('#callBtn'); if(b)b.click();};
+  const drawRem=()=>{const items=dcLocal('dc_reminders'); $('#wsRemList').innerHTML=items.length?items.map((r,i)=>`<div class="row ws-item"><span>${esc(r.text)}${r.when?' · '+esc(new Date(r.when).toLocaleString()):''}</span><button class="ghost" data-rem-del="${i}">Done</button></div>`).join(''):'<p class="muted">No reminders yet.</p>'; v.querySelectorAll('[data-rem-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_reminders');x.splice(+b.dataset.remDel,1);dcSaveLocal('dc_reminders',x);drawRem();});};
+  const drawLinks=()=>{const items=dcLocal('dc_links'); $('#wsLinkList').innerHTML=items.length?items.map((r,i)=>`<div class="row ws-item"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title||r.url)}</a><button class="ghost" data-link-del="${i}">Remove</button></div>`).join(''):'<p class="muted">No saved links yet.</p>'; v.querySelectorAll('[data-link-del]').forEach(b=>b.onclick=()=>{const x=dcLocal('dc_links');x.splice(+b.dataset.linkDel,1);dcSaveLocal('dc_links',x);drawLinks();});};
+  drawRem(); drawLinks();
+  $('#wsRemAdd').onclick=()=>{const t=$('#wsRemText').value.trim(); if(!t)return; const x=dcLocal('dc_reminders'); x.unshift({text:t,when:$('#wsRemWhen').value||null}); dcSaveLocal('dc_reminders',x); drawRem();};
+  $('#wsLinkAdd').onclick=()=>{let u=$('#wsLinkUrl').value.trim(); if(!u)return; if(!/^https?:\/\//i.test(u))u='https://'+u; const x=dcLocal('dc_links'); x.unshift({title:$('#wsLinkTitle').value.trim(),url:u}); dcSaveLocal('dc_links',x); drawLinks();};
+  const set=(id,t)=>{const e=$(id); if(e)e.textContent=t;};
+  try{const r=await api('/api/conversations'); const n=(r.conversations||r||[]).length; set('#wsChats',n?n+' saved chat'+(n===1?'':'s')+' ready to continue.':'No saved chats yet — start one.');}catch{set('#wsChats','Sign in to sync chats across devices.');}
+  try{const r=await api('/api/memory'); const n=(r.memories||[]).length; set('#wsMem',n?n+' memory note'+(n===1?'':'s')+' Ripple can use in chat.':'No memory notes yet.');}catch{set('#wsMem','Memory unavailable right now.');}
+  try{const r=await api('/api/goals'); const g=r.goals||[]; const open=g.filter(x=>x.status!=='done').length; set('#wsGoal',g.length?open+' open of '+g.length+' goals/tasks.':'No goals yet — add your first.');}catch{set('#wsGoal','Goals unavailable right now.');}
+  try{const r=await api('/api/integrations'); const i=r.integrations||{}; const on=Object.entries(i).filter(([,x])=>x&&x.connected).map(([k])=>k); set('#wsTools',on.length?'Connected: '+on.join(', ')+'.':'Google, Spotify and more — nothing connected yet.');}catch{set('#wsTools','Tool status unavailable right now.');}
+}
+
 async function renderGoals(v) {
   const { goals } = await api('/api/goals');
   v.innerHTML = `<div class="panel"><h2>Goals &amp; follow-ups</h2>
