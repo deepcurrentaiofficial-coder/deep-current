@@ -707,7 +707,7 @@ const server = http.createServer(async (req, res) => {
       '/models': 'models.html',
     };
     if (method === 'GET' && SEO_PAGES[p]) return serveFile(req, res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
-    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-share2'}); return res.end('ok'); }
+    if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-try1'}); return res.end('ok'); }
 
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
     // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)

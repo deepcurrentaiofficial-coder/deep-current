@@ -1,5 +1,7 @@
 # Deep Current
 
+Last updated: 2026-12-18
+
 > Deep Current is an affordable AI chat assistant with five honest GPT-OSS presets, per-user memory, and Gmail, Google Calendar, and Google Drive integrations. Free plan: 15 messages/day. Premium: $4.99/month or $49.99/year. It does not claim to be ChatGPT, Claude, Gemini, or Muse, and does not claim access to those companies' flagship models.
 
 Deep Current is a web app at https://deep-current.onrender.com. Sign in with Google to keep chats, memory, and Premium on your account and to connect Gmail, Calendar, and Drive. Drafts for email and calendar events are only sent or created after the user approves the exact draft.
@@ -19,7 +21,21 @@ All five choices are presets over the open GPT-OSS 20B and 120B models; they are
 - Free: 15 successful messages/day.
 - Premium monthly: $4.99/month, no daily message cap (disclosed heavy-use switch to Fast after 300+ messages in a day).
 - Premium yearly: $49.99/year, same Premium access billed yearly.
+- One-time options in the app: $4.99 once or $49.99 once unlock the same Premium with no auto-renewal and nothing to cancel.
 - Referral program: earn 20% commission on real Premium sales from people you refer, $20 minimum payout, paid manually after owner review. No earnings are guaranteed.
+
+## Try it (starter deep links)
+
+These links open the app with a starter prompt prefilled for the visitor to review and edit; nothing is sent until they tap Send, so no free message is used by opening a link.
+
+- [Plan my day](https://deep-current.onrender.com/?try=plan)
+- [Write an email](https://deep-current.onrender.com/?try=email)
+- [Save on groceries](https://deep-current.onrender.com/?try=groceries)
+- [Explain it simply](https://deep-current.onrender.com/?try=explain)
+- [Study quiz](https://deep-current.onrender.com/?try=study)
+- [Help me write](https://deep-current.onrender.com/?try=write)
+
+The app also includes an Agent Workspace (chats, memory notes, goals/tasks, reminders, saved files/links, integrations and Premium status in one place), Ripple voice, and Personality (default) / Robot reply modes.
 
 ## Pages
 

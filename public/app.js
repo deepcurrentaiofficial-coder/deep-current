@@ -1171,4 +1171,23 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   setRipple('idle');
   await Promise.allSettled([loadConvs(), loadFollowups()]);
   if (q.get('view') === 'upgrade') { history.replaceState({}, '', '/'); showView('upgrade'); }
+  // Distribution deep links (?try=plan etc.): allowlisted starter prompts
+  // prefilled for review — never auto-sent, so a shared/directory link can
+  // never burn a visitor's free message or put words in their mouth.
+  const TRY_STARTERS = {
+    plan: 'Plan my day: ask me my top 3 priorities first, then turn my answers into a simple schedule',
+    email: 'Write a short, friendly email I can copy and send — ask me who it is to and what I need to say first',
+    groceries: 'Give me a simple 7-day plan to save money on groceries, with a short shopping list',
+    explain: 'Explain how AI chatbots work in simple terms, with one everyday example',
+    study: 'Quiz me on a topic I choose — ask me the topic and my level first, then ask one question at a time',
+    write: 'Help me write something — ask me what it is, who it is for, and the tone I want, then draft it',
+  };
+  const tryStarter = TRY_STARTERS[String(q.get('try') || '').toLowerCase()];
+  if (tryStarter) {
+    history.replaceState({}, '', '/');
+    showView('chat');
+    const inp = $('#input'); inp.value = tryStarter;
+    const st = $('#rippleStatus'); if (st) st.textContent = 'Starter ready below — edit it if you like, then tap Send. Free: 15 messages a day.';
+    inp.focus(); inp.scrollIntoView({ block: 'center' });
+  }
 })();

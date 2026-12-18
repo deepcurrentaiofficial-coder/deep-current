@@ -2,5 +2,6 @@ User-agent: *
 Allow: /
 Disallow: /api/
 Disallow: /auth/
+Disallow: /r/
 
 Sitemap: https://deep-current.onrender.com/sitemap.xml
