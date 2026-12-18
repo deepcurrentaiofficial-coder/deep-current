@@ -206,3 +206,14 @@ button[aria-pressed="true"]{background:var(--teal);color:#fff}
 #mobileConvList .conv>span{min-width:0;overflow-wrap:anywhere}
 #mobileConvList .conv .del{min-width:40px;min-height:40px;font-size:18px}
 .history-note{margin:0;font-size:13px;line-height:1.5}
+
+/* Composer (20261218-composer1): auto-growing multi-line box so long
+   prompts/starters are readable before sending; visible focus; pending
+   reply placeholder; disabled Send while a reply is in flight. */
+#composer{align-items:flex-end}
+#composer textarea{flex:1;min-width:0;resize:none;max-height:140px;line-height:1.4;overflow-y:auto}
+#composer button{flex:none}
+button:disabled{opacity:.55;cursor:wait}
+.msg.assistant .pending{color:var(--muted);font-style:italic}
+button:focus-visible,a:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--teal2);outline-offset:1px}
+@media(max-width:700px){#composer textarea{flex:1 1 55%;min-width:0}}

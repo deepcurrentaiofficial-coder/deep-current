@@ -128,22 +128,63 @@ async function openConv(id) {
   });
   loadConvs();
 }
-async function send(retryText, retried) {
+// Composer helpers (composer1): auto-grow the multi-line box and keep an
+// unsent draft on this device, so a refresh, a mis-tap or a cold-start wait
+// never eats the words someone was about to send.
+function syncComposer() {
+  const inp = $('#input'); if (!inp) return;
+  inp.style.height = 'auto';
+  inp.style.height = Math.min(inp.scrollHeight, 140) + 'px';
+  try {
+    if (inp.value) localStorage.setItem('dc_draft', inp.value.slice(0, 4000));
+    else localStorage.removeItem('dc_draft');
+  } catch {}
+}
+// One reply at a time: a double-tap (or Enter spam) must not fire parallel
+// chats that burn two of the 15 free messages and race the conversation id.
+let chatBusy = false;
+function setChatBusy(v) {
+  chatBusy = v;
+  const b = $('#send');
+  if (b) { b.disabled = v; b.textContent = v ? 'Sending…' : 'Send'; }
+}
+async function send(retryText, retried, keepBubble) {
+  if (chatBusy && !retried) return '';
   const input = $('#input');
   // A click handler passes a PointerEvent as the first arg — ignore non-strings.
   if (retryText && typeof retryText !== 'string') retryText = undefined;
   const text = retryText || input.value.trim();
-  if (!text) return;
-  if (!retryText) input.value = '';
+  if (!text) return '';
+  if (!retried) setChatBusy(true);
+  if (!retryText) { input.value = ''; syncComposer(); }
   const wel = $('#welcome'); if (wel) wel.remove();
+  const hint = $('#tryHint'); if (hint) hint.hidden = true;
   setRipple($('#research').checked ? 'searching' : 'thinking');
-  if (!retried) addMsg('user', text);
+  if (!retried && !keepBubble) addMsg('user', text);
   let full = '';
   const box = addMsg('assistant', '');
   const bodyEl = box.firstElementChild;
+  // Never an empty bubble: say what is happening, and if the free server is
+  // waking from sleep, say that too instead of looking broken.
+  bodyEl.className = 'pending';
+  bodyEl.textContent = 'Ripple is thinking…';
+  let gotToken = false;
+  const slow1 = setTimeout(() => { if (!gotToken) bodyEl.textContent = 'Still working — the first reply after a quiet spell can take a little while to wake up. Hang tight.'; }, 6000);
+  const slow2 = setTimeout(() => { if (!gotToken) bodyEl.textContent = 'Still waking up — this can take up to a minute after the server has been asleep. No need to resend; that would not speed it up and would use another free message.'; }, 25000);
+  const clearSlow = () => { clearTimeout(slow1); clearTimeout(slow2); };
   try {
     const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, conversationId: state.convId, model: $('#model').value, persona: $('#persona').value, mode: getMode(), research: $('#research').checked }) });
-    if (r.status === 429) { const j = await r.json(); bodyEl.textContent = j.error || 'Daily free limit reached.'; const m = document.createElement('div'); m.className = 'meta'; m.innerHTML = '<button data-upgrade="1">Upgrade to Premium — $4.99/mo, no daily limit</button>'; box.appendChild(m); setRipple('idle'); return full; }
+    if (r.status === 429) {
+      clearSlow();
+      const j = await r.json().catch(() => ({}));
+      bodyEl.className = '';
+      bodyEl.textContent = j.error || 'Daily free limit reached.';
+      const m = document.createElement('div'); m.className = 'meta'; m.innerHTML = '<button data-upgrade="1">Upgrade to Premium — $4.99/mo, no daily limit</button>'; box.appendChild(m);
+      // Put the unsent prompt back in the box (unless a new draft is there)
+      // so upgrading — or coming back tomorrow — does not mean retyping it.
+      if (!callMode && !input.value) { input.value = text; syncComposer(); }
+      setRipple('idle'); setChatBusy(false); refreshAccount().catch(() => {}); return full;
+    }
     if (!r.ok) throw new Error('chat request failed (' + r.status + ')');
     const reader = r.body.getReader();
     const dec = new TextDecoder();
@@ -159,27 +200,44 @@ async function send(retryText, retried) {
         const data = (lines.find(l => l.startsWith('data:')) || '').slice(5).trim();
         if (!data) continue;
         const j = JSON.parse(data);
-        if (ev === 'token') { full += j.token; bodyEl.textContent = full; $('#messages').scrollTop = $('#messages').scrollHeight; }
+        if (ev === 'token') { if (!gotToken) { gotToken = true; clearSlow(); bodyEl.className = ''; } full += j.token; bodyEl.textContent = full; $('#messages').scrollTop = $('#messages').scrollHeight; }
         if (ev === 'done') done = j;
       }
     }
+    clearSlow();
     if (done) {
       state.convId = done.conversationId;
       setRipple(done.success === false ? 'idle' : 'happy');
+      if (!full) { bodyEl.className = ''; bodyEl.textContent = done.success === false ? 'Sorry, that reply did not come through.' : ''; }
       const meta = document.createElement('div');
       meta.className = 'meta';
       meta.innerHTML = `Generated by AI · ${esc(done.model)}${done.modeLabel ? ' · ' + esc(done.modeLabel) + ' mode' : ''} <button data-report="last">Report</button> <button data-speak="last">🔊 Hear it</button>` + (done.remaining != null && done.remaining <= 3 ? ` · ${done.remaining} free left today <button data-upgrade="1">Go Premium $4.99/mo</button>` : '') + (done.sources?.length ? '<div class="sources">Sources:<br>' + done.sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a>`).join('<br>') + '</div>' : '');
       box.appendChild(meta);
       if (callMode) speakCallReply(full);
       else if (localStorage.getItem('dc_voice_auto') === '1') speakText(full);
-      await refreshAccount(); loadConvs(); loadFollowups();
+      // A failed account refresh must never overwrite a good reply above.
+      await refreshAccount().catch(() => {}); loadConvs().catch(() => {}); loadFollowups();
+    } else if (!full) {
+      throw new Error('empty chat stream');
     }
-  } catch { full = 'Sorry, try again in a moment.'; bodyEl.textContent = full; setRipple('idle'); }
+  } catch { clearSlow(); full = 'Sorry, try again in a moment.'; bodyEl.className = ''; bodyEl.textContent = full; setRipple('idle'); }
   // Auto-retry once if the AI backend failed instead of making the user retype.
   if (full === 'Sorry, try again in a moment.' && !retried) {
+    bodyEl.className = 'pending';
     bodyEl.textContent = 'That reply failed — retrying…';
     await new Promise(r => setTimeout(r, 1500));
-    return send(text, true);
+    box.remove();
+    return send(text, true, true);
+  }
+  setChatBusy(false);
+  if (full === 'Sorry, try again in a moment.') {
+    // Final failure keeps the prompt one tap away — no retyping, and the
+    // retry does not add a duplicate user bubble or skip its auto-retry.
+    bodyEl.textContent = 'Sorry, that reply did not come through. Your message is still above — tap Retry and Ripple will try again.';
+    const m = document.createElement('div'); m.className = 'meta';
+    const rb = document.createElement('button'); rb.textContent = '↻ Retry this message';
+    rb.onclick = () => { box.remove(); send(text, false, true); };
+    m.appendChild(rb); box.appendChild(m);
   }
   return full;
 }
@@ -768,7 +826,7 @@ async function renderWorkspace(v){
            for(const g of (w.nextGoals||[])) items.push('goal: '+g.title+(g.due_date?' due '+g.due_date:'')); }
     showView('chat');
     const inp=$('#input');
-    if(inp){ inp.value=items.length?('Plan my day around these from my workspace: '+items.join('; ')+'. Give me a simple order to do them in.'):'Help me plan my day. Ask me what I have on, then give me a simple order to do things in.'; inp.focus(); }
+    if(inp){ inp.value=items.length?('Plan my day around these from my workspace: '+items.join('; ')+'. Give me a simple order to do them in.'):'Help me plan my day. Ask me what I have on, then give me a simple order to do things in.'; syncComposer(); inp.focus(); }
   };
   const expBtn=$('#wsExport');
   if(expBtn) expBtn.onclick=async()=>{
@@ -1067,7 +1125,7 @@ async function signInGoogle() {
 document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-upgrade]')) { closeHistory(); showView('upgrade'); return; }
   const starter = e.target.closest('[data-starter]');
-  if (starter) { $('#input').value = starter.dataset.starter; send(); return; }
+  if (starter) { $('#input').value = starter.dataset.starter; syncComposer(); send(); return; }
   if (e.target.closest('#welcomeSignin')) { signInGoogle(); return; }
   const shareBtn = e.target.closest('[data-share]');
   if (shareBtn) { shareDeepCurrent(shareBtn); return; }
@@ -1100,7 +1158,7 @@ async function dictateWithRecorder(btn) {
         const blob = new Blob(dictChunks, { type: rec.mimeType || 'audio/webm' });
         const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
         const out = await api('/api/transcribe', { method: 'POST', body: JSON.stringify({ audio: b64 }) });
-        if (out.text) inp.value = (inp.value ? inp.value + ' ' : '') + out.text;
+        if (out.text) { inp.value = (inp.value ? inp.value + ' ' : '') + out.text; syncComposer(); }
         inp.placeholder = 'Message Deep Current…';
       } catch { inp.placeholder = 'Transcription failed — try again.'; }
       dictRecorder = null;
@@ -1128,7 +1186,7 @@ $('#dictateBtn').onclick = () => {
       else interim += e.results[i][0].transcript;
     }
     if (final) dictBase += final;
-    $('#input').value = (dictBase + interim).trim();
+    $('#input').value = (dictBase + interim).trim(); syncComposer();
   };
   rec.onerror = (e) => { const wasListening = !!dictRecog; stopDictation(); if (wasListening && e && (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'audio-capture')) { dictateWithRecorder(btn); } else { const inp = $('#input'); if (inp) inp.placeholder = 'Voice to text did not start here — try again or use the recorder.'; } };
   rec.onend = () => { if (dictRecog) { try { rec.start(); } catch { stopDictation(); } } };
@@ -1138,8 +1196,8 @@ $('#callBtn').onclick = () => { if (callMode) endCall(); else startCall(); };
 $('#callStart').onclick = () => { if (!callMode) startCall(); callMuted = false; $('#callMute').textContent = 'Mute mic'; startCallListening(); };
 $('#callMute').onclick = () => { callMuted = !callMuted; $('#callMute').textContent = callMuted ? 'Unmute mic' : 'Mute mic'; if (!callMuted && callMode) startCallListening(); else if (callRecog) { try { callRecog.stop(); } catch {} } };
 $('#callEnd').onclick = endCall;
-$('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-$('#input').addEventListener('input', () => { if ($('#input').value.trim()) setRipple('listening'); });
+$('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$('#input').addEventListener('input', () => { syncComposer(); if ($('#input').value.trim()) setRipple('listening'); });
 $('#ripple').addEventListener('click', () => { if (rippleState === 'sleeping') setRipple('waking'); else setRipple('happy'); });
 const cab = $('#customizeAvatarBtn'); if (cab) cab.onclick = () => showView('avatar');
 document.querySelectorAll('#newChat, #mobileNewChat, #drawerNewChat').forEach(b => b.onclick = () => { closeHistory(); state.convId = null; $('#messages').innerHTML = ''; showView('chat'); loadConvs(); const inp = $('#input'); if (inp) inp.focus(); });
@@ -1165,6 +1223,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   if (q.get('signed_in')) { history.replaceState({}, '', '/'); }
   if (q.get('auth_error')) { alert(q.get('auth_error')); history.replaceState({}, '', '/'); }
   try { await refreshAccount(); } catch { $('#usageLine').textContent = 'Waking up… if this stays, refresh the page.'; }
+  try { const draft = localStorage.getItem('dc_draft'); const inp0 = $('#input'); if (draft && inp0 && !inp0.value) { inp0.value = draft; syncComposer(); } } catch {}
   applyAvatar();
   applyMode();
   initRipple3D();
@@ -1191,7 +1250,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
     showView('chat');
     const inp = $('#input');
     if (inp) {
-      inp.value = tryStarter;
+      inp.value = tryStarter; syncComposer();
       const st = $('#rippleStatus'); if (st) st.textContent = 'Starter ready below — edit it if you like, then tap Send. Free: 15 messages a day.';
       const hint = $('#tryHint');
       if (hint) {
