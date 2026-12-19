@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://deep-current.onrender.com/assets/og-card.png?v=20261218-share1">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/assets/icon-192.png?v=20261218-fastpaint1">
-<link rel="stylesheet" href="/style.css?v=20261218-mdcopy1">
+<link rel="stylesheet" href="/style.css?v=20261219-simple1">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Deep Current","applicationCategory":"UtilitiesApplication","operatingSystem":"Web","url":"https://deep-current.onrender.com/","description":"Personal AI agent with five honest GPT-OSS 120B/20B presets, memory, goals and Google integrations. Free 15 messages a day, no card. Premium $4.99/month or $49.99/year. Not ChatGPT, Claude, Gemini or Muse.","offers":[{"@type":"Offer","name":"Free","price":"0","priceCurrency":"USD"},{"@type":"Offer","name":"Premium monthly","price":"4.99","priceCurrency":"USD"},{"@type":"Offer","name":"Premium yearly","price":"49.99","priceCurrency":"USD"}]}</script>
 </head>
 <body>
@@ -32,16 +32,21 @@
     <h1>Deep <span>Current</span></h1>
     <button id="newChat">+ New chat</button>
     <div id="convList"></div>
-    <div style="display:flex;flex-direction:column;gap:6px">
-      <button class="ghost" data-nav="workspace">🌊 Agent Workspace</button>
-      <button class="ghost" data-nav="chat">Chat</button>
-      <button class="ghost" data-nav="goals">Goals &amp; follow-ups</button>
-      <button class="ghost" data-nav="memory">Memory</button>
-      <button class="ghost" data-nav="integrations">Integrations</button>
-      <button class="ghost" data-nav="upgrade">Upgrade / Premium</button>
-      <button class="ghost" data-nav="avatar">Avatar &amp; Voice</button>
-      <button class="ghost" data-nav="account">Account</button>
+    <div class="side-primary">
+      <button class="ghost" data-nav="chat">💬 Chat</button>
+      <button class="ghost" data-nav="workspace">🌊 Workspace</button>
     </div>
+    <details class="side-more">
+      <summary>More</summary>
+      <div class="side-more-list">
+        <button class="ghost" data-nav="goals">Goals &amp; follow-ups</button>
+        <button class="ghost" data-nav="memory">Memory</button>
+        <button class="ghost" data-nav="integrations">Integrations</button>
+        <button class="ghost" data-nav="upgrade">Premium — $4.99/mo</button>
+        <button class="ghost" data-nav="avatar">Avatar &amp; Voice</button>
+        <button class="ghost" data-nav="account">Account</button>
+      </div>
+    </details>
     <div class="muted" id="usageLine"></div>
   </aside>
   <main>
@@ -50,54 +55,62 @@
         <div class="imgwrap" id="rippleImgWrap"><img id="rippleImg" src="/assets/ripple-3d.webp?v=20261218-fastpaint1" width="320" height="320" fetchpriority="high" decoding="async" alt="Ripple, the 3D water droplet avatar"><span class="mouth" id="rippleMouth"></span></div>
         <span class="zzz">Z z z</span>
       </div></div>
-      <div class="sub">Five model presets. One $4.99 subscription.</div>
-      <p class="muted google-note" style="max-width:640px;margin:4px auto;text-align:center">Deep Current is an AI assistant app. At your direction and with your permission, it can connect to your Google account to help you read and send Gmail, check and manage Google Calendar events, and search and summarize your Google Drive files. Google data is used only to provide the features you request.</p>
+      <div class="brand-line"><b>Deep Current</b><span>Free 15 messages a day · Premium $4.99/mo</span></div>
       <div class="muted" id="rippleStatus">Ripple is awake and ready</div>
-      <button id="customizeAvatarBtn" class="ghost">Customize avatar &amp; voice</button>
+      <details class="google-details"><summary>How Google connection works</summary>
+        <p class="muted google-note">At your direction and with your permission, Deep Current can connect to your Google account to help you read and send Gmail, check and manage Google Calendar events, and search and summarize your Google Drive files. Google data is used only to provide the features you request.</p>
+        <button id="customizeAvatarBtn" class="ghost">Customize avatar &amp; voice</button>
+      </details>
     </header>
     <section id="view-chat">
       <div id="followups"></div>
       <div id="messages"><div id="welcome" class="welcome">
-        <b>Try Deep Current free — 15 messages a day, no signup, no card.</b>
-        <p class="muted">Tap a starter below or just type — your first message is free either way. Ripple starts in Personality mode for real conversation; tap Robot for quick short answers. Sign in with Google to keep your chats, memory and Premium on your account. Premium is $4.99/month and removes the daily limit.</p>
-        <div class="row">
+        <h2>What can Ripple help with?</h2>
+        <p class="muted">Type below, or tap a starter. Free: 15 messages a day, no card.</p>
+        <div class="starter-grid">
           <button class="ghost" data-starter="Plan my day: ask me my top 3 priorities first, then turn my answers into a simple schedule">📅 Plan my day</button>
           <button class="ghost" data-starter="Write a short, friendly email I can copy and send — ask me who it is to and what I need to say first">✉️ Write an email</button>
           <button class="ghost" data-starter="Give me a simple 7-day plan to save money on groceries, with a short shopping list">🛒 Save on groceries</button>
           <button class="ghost" data-starter="Explain how AI chatbots work in simple terms, with one everyday example">💡 Explain it simply</button>
-          <button id="welcomeSignin">Sign in with Google</button>
-          <button class="ghost" data-upgrade="1">Premium $4.99/mo</button>
-          <button class="ghost" data-share="1" id="welcomeShare" title="Share Deep Current with a friend">🔗 Share — free for friends</button>
         </div>
+        <div class="welcome-secondary">
+          <button id="welcomeSignin" class="ghost">Sign in with Google</button>
+          <button class="ghost" data-upgrade="1">Premium $4.99/mo</button>
+          <button class="ghost" data-share="1" id="welcomeShare" title="Share Deep Current with a friend">Share</button>
+        </div>
+        <p class="muted welcome-note">Sign in to keep chats and memory across devices. Premium removes the daily limit.</p>
       </div></div>
-      <div class="controls">
-        <select id="model" aria-label="Model">
+      <details class="options-panel" id="optionsPanel">
+        <summary><span>⚙️ Options</span><span class="options-summary" id="optionsSummary">Current Auto · Personality</span></summary>
+        <div class="controls">
+        <label class="control-field"><span>Model</span><select id="model" aria-label="Model">
           <option value="auto">Current Auto</option>
           <option value="fast">Fast GPT-OSS 20B</option>
           <option value="deep">Deep GPT-OSS 120B</option>
           <option value="write">Write GPT-OSS 120B</option>
           <option value="everyday">Everyday GPT-OSS 20B</option>
-        </select>
-        <select id="persona" aria-label="Persona">
+        </select></label>
+        <label class="control-field"><span>Style</span><select id="persona" aria-label="Persona">
           <option value="default">Default</option>
           <option value="friendly">Friendly</option>
           <option value="professional">Professional</option>
           <option value="code">Code Helper</option>
           <option value="creative">Creative Writer</option>
           <option value="study">Study Buddy</option>
-        </select>
-        <div class="mode-toggle" id="modeToggle" role="group" aria-label="Ripple mode">
+        </select></label>
+        <div class="control-field"><span>Ripple mode</span><div class="mode-toggle" id="modeToggle" role="group" aria-label="Ripple mode">
           <button type="button" data-mode="personality" aria-pressed="true" title="Personality — deep conversation, Ripple talks like a friend">💧 Personality</button>
           <button type="button" data-mode="robot" aria-pressed="false" title="Robot — quick, short, low-token answers">🤖 Robot</button>
-        </div>
-        <label><input type="checkbox" id="research" style="width:auto"> Web research</label>
+        </div></div>
+        <label class="research-toggle"><input type="checkbox" id="research" style="width:auto"> Web research</label>
         <span class="muted" id="platformNote"></span>
-      </div>
+        </div>
+      </details>
       <div id="tryHint" class="try-hint" role="status" aria-live="polite" hidden>✨ Starter ready in the box below — edit it if you like, then tap <b>Send</b>. Nothing has been sent yet · Free 15 messages a day, no card.</div>
       <div id="composer">
         <textarea id="input" rows="1" placeholder="Message Deep Current…" autocomplete="off" enterkeyhint="send" aria-label="Message Deep Current" title="Enter sends · Shift+Enter for a new line"></textarea>
         <button id="dictateBtn" class="ghost" aria-label="Voice to text" title="Voice to text — tap, speak, it types for you">🎤</button>
-        <button id="callBtn" class="ghost" aria-label="Voice call with Ripple" title="Voice call with Ripple">🎙️ Call</button>
+        <button id="callBtn" class="ghost" aria-label="Voice call with Ripple" title="Voice call with Ripple">🎙️</button>
         <button id="send" aria-label="Send message">Send</button>
       </div>
       <div id="callPanel" hidden>
@@ -130,12 +143,10 @@
   <button class="ghost" data-nav="chat" aria-current="page">💬<span>Chat</span></button>
   <button class="ghost" id="mobileHistoryBtn" aria-haspopup="dialog" aria-expanded="false">🕘<span>History</span></button>
   <button class="ghost" data-nav="workspace">🌊<span>Workspace</span></button>
-  <button class="ghost" data-nav="goals">🎯<span>Goals</span></button>
-  <button class="ghost" data-nav="upgrade" id="mobilePremiumBtn">⭐<span>Premium</span></button>
   <button class="ghost" id="mobileNewChat">＋<span>New</span></button>
 </nav>
-<footer class="muted site-footer"><a href="/compare-ai-chat-apps">Compare AI chat apps</a> · <a href="/pricing">Pricing</a> · <a href="/models">Models</a> · <a href="/ai-assistant-with-memory">Memory</a> · <a href="/affordable-ai-assistant">Affordable AI</a> · <a href="/ai-email-calendar-assistant">Email &amp; Calendar</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Use</a> · <a href="/delete-account">Delete my account</a> · Deep Current — five model presets, one $4.99 subscription</footer>
-<script src="/app.js?v=20261218-mdcopy1"></script>
+<footer class="muted site-footer"><a href="/pricing">Pricing</a> · <a href="/models">Models</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/delete-account">Delete account</a></footer>
+<script src="/app.js?v=20261219-simple1"></script>
 <script src="/feedback.js?v=20261215-feedback" defer></script>
 </body>
 </html>

@@ -68,6 +68,16 @@ function setMode(mode) {
   if (st) st.textContent = mode === 'robot' ? 'Robot mode — quick, short, low-token answers' : 'Personality mode — let\'s actually talk 💧';
 }
 document.querySelectorAll('#modeToggle [data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+// Simple UI: keep the collapsed Options label honest about current choices.
+function syncOptionsSummary() {
+  const el = $('#optionsSummary'); if (!el) return;
+  const model = $('#model'); const persona = $('#persona'); const research = $('#research');
+  const modelLabel = model && model.selectedOptions[0] ? model.selectedOptions[0].textContent : 'Current Auto';
+  const personaLabel = persona && persona.value !== 'default' && persona.selectedOptions[0] ? ' · ' + persona.selectedOptions[0].textContent : '';
+  el.textContent = modelLabel + personaLabel + ' · ' + (getMode() === 'robot' ? 'Robot' : 'Personality') + (research && research.checked ? ' · Web research' : '');
+}
+['model','persona','research'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('change', syncOptionsSummary); });
+document.querySelectorAll('#modeToggle [data-mode]').forEach(b => b.addEventListener('click', syncOptionsSummary));
 // ---------- Reply formatting (mdcopy1): GPT-OSS answers in markdown, but
 // replies used to render as raw text — literal **asterisks**, # headings,
 // - lists and ``` fences — which reads as broken next to every other AI
@@ -464,7 +474,7 @@ function endCall() {
   callMode = false; callSpeaking = false; recogActive = false;
   if (callWatchdog) { clearInterval(callWatchdog); callWatchdog = null; }
   try { const cp = $('#callPanel'); if (cp) cp.hidden = true; } catch {}
-  try { const cb = $('#callBtn'); if (cb) cb.textContent = '🎙️ Call'; } catch {}
+  try { const cb = $('#callBtn'); if (cb) cb.textContent = '🎙️'; } catch {}
   try { if (callRecog) callRecog.stop(); } catch {}
   try { callRecog = null; } catch {}
   try { if (callRecorder) callRecorder.stop(); } catch {}
@@ -1314,6 +1324,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   try { const draft = localStorage.getItem('dc_draft'); const inp0 = $('#input'); if (draft && inp0 && !inp0.value) { inp0.value = draft; syncComposer(); } } catch {}
   applyAvatar();
   applyMode();
+  syncOptionsSummary();
   initRipple3D();
   setRipple('idle');
   await Promise.allSettled([loadConvs(), loadFollowups()]);
