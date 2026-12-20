@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY, user_id TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS saved_links (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT DEFAULT '', url TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS team_contacts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(user_id,email));
 CREATE TABLE IF NOT EXISTS referral_payouts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'requested', note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
+CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'lead', notes TEXT NOT NULL DEFAULT '', last_contact_at TEXT, next_followup_date TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS business_profile (user_id TEXT PRIMARY KEY, business_name TEXT NOT NULL DEFAULT '', review_link TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS business_documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_id TEXT, kind TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', line_items TEXT NOT NULL DEFAULT '[]', total_cents INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', due_date TEXT, notes TEXT NOT NULL DEFAULT '', sent_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
 // referral columns on older DBs
 for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT']]) {
@@ -515,6 +518,34 @@ async function gmailSend(userId, recipients, subject, bodyText) {
   const raw = Buffer.from(`To: ${to}\r\nSubject: ${cleanHeader(subject)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${bodyText}`, 'utf8').toString('base64url');
   return googleApiPost(userId, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { raw });
 }
+
+const BIZ_EMAIL_KINDS = ['team_email','customer_followup','quote','invoice','payment_chase','review_request'];
+const money = c => '$' + (Number(c||0)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const validDate = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v||'')) ? String(v) : null;
+function customerList(userId){ return db.prepare('SELECT * FROM customers WHERE user_id=? ORDER BY (next_followup_date IS NULL), next_followup_date, name COLLATE NOCASE').all(userId); }
+function bizProfile(userId){ return db.prepare('SELECT business_name,review_link FROM business_profile WHERE user_id=?').get(userId) || {business_name:'',review_link:''}; }
+function docRow(r){ if(!r) return null; const items=JSON.parse(r.line_items||'[]'); const overdue=r.kind==='invoice'&&r.status==='sent'&&r.due_date&&r.due_date<nyDay(); return {...r,line_items:items,total:money(r.total_cents),display_status:overdue?'overdue':r.status}; }
+function docList(userId){ return db.prepare('SELECT d.*,c.name AS customer_name,c.email AS customer_email FROM business_documents d LEFT JOIN customers c ON c.id=d.customer_id WHERE d.user_id=? ORDER BY d.created_at DESC LIMIT 100').all(userId).map(docRow); }
+function makeEmailDraft(user,kind,recipients,subject,body,meta={}){
+  const payload={subject:cleanHeader(subject,300),body:String(body||'').slice(0,8000),recipients,...meta};
+  const id=uid(); db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id,user.id,kind,JSON.stringify(payload));
+  return {id,payload,preview:businessDraftPreview(kind,payload)};
+}
+function docEmailBody(doc,customer,profile,senderName,chase=false){
+  const items=JSON.parse(doc.line_items||'[]');
+  const lines=[`Hi ${customer?.name||'there'},`,''];
+  if(chase) lines.push(`A friendly reminder about invoice ${doc.number} for ${money(doc.total_cents)}${doc.due_date?' (due '+doc.due_date+')':''}.`,'','If you have already paid, please ignore this note. If not, could you let me know when payment is on its way? I am happy to resend any details you need.');
+  else {
+    lines.push(doc.kind==='quote'?`Here is your quote ${doc.number}${doc.title?' for '+doc.title:''}:`:`Here is invoice ${doc.number}${doc.title?' for '+doc.title:''}:`,'');
+    for(const it of items) lines.push(`- ${it.description} x ${it.qty} @ ${money(it.price_cents)} = ${money(it.qty*it.price_cents)}`);
+    lines.push('',`Total: ${money(doc.total_cents)}`);
+    if(doc.due_date) lines.push(doc.kind==='quote'?'Quote valid until: '+doc.due_date:'Payment due: '+doc.due_date);
+    if(doc.notes) lines.push('',doc.notes);
+    lines.push('',doc.kind==='quote'?'Reply to this email to accept, or let me know if you would like anything changed.':'Please reply to this email if you have any questions about this invoice.');
+  }
+  lines.push('','Thanks,',senderName||profile.business_name||'');
+  return lines.join('\n');
+}
 function businessDraftPreview(kind, payload) {
   if (kind === 'meeting') return {
     kind, title: payload.title, when: fmtWhen(payload.startISO, payload.tz), ends: fmtWhen(payload.endISO, payload.tz),
@@ -630,6 +661,9 @@ async function handleChat(req, res, user) {
   try {
     const team = teamList(user.id);
     sysParts.push('Business tools: this account ' + (team.length ? `has a team list of ${team.length} employee contact(s): ${team.map(t=>t.name?t.name+' <'+t.email+'>':t.email).join(', ')}.` : 'has no team contacts saved yet (they add employees in the Business panel).') + ' When the user wants to email their team/employees, schedule a meeting/appointment, send an announcement or a follow-up, help them draft the exact subject/body or meeting title/agenda, then tell them to open the Business panel (briefcase button / starters) to pick recipients, review the exact draft, and tap Approve — that is what actually sends the email or creates the calendar event with invites through their Google account. Never claim you sent an email or created an event from chat; chat alone cannot send.');
+    const due=customerList(user.id).filter(c=>c.next_followup_date&&c.next_followup_date<=nyDay());
+    const docs=docList(user.id).filter(d=>['sent','overdue'].includes(d.display_status));
+    if(due.length||docs.length) sysParts.push('Business money tools: '+(due.length?due.length+' customer follow-up(s) due: '+due.slice(0,8).map(c=>c.name+' ('+c.status+')').join(', ')+'. ':'')+(docs.length?'Open quotes/invoices: '+docs.slice(0,8).map(d=>d.number+' '+d.total+' '+d.display_status).join(', ')+'. ':'')+'When asked, draft exact follow-up, quote, invoice, payment-chase, review-request, or social-post wording and direct the user to the Business panel to review and approve. Never claim anything was sent from chat.');
   } catch {}
   if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
   const messages = [{ role: 'system', content: sysParts.join('\n\n') },
@@ -1049,7 +1083,7 @@ const server = http.createServer(async (req, res) => {
           goals: db.prepare('SELECT type,title,status,due_date,notes,created_at FROM goals WHERE user_id=? ORDER BY created_at DESC').all(user.id),
           reminders: db.prepare('SELECT text,remind_at,done,created_at FROM reminders WHERE user_id=? ORDER BY created_at DESC').all(user.id),
           savedLinks: db.prepare('SELECT title,url,created_at FROM saved_links WHERE user_id=? ORDER BY created_at DESC').all(user.id),
-          teamContacts: teamList(user.id),
+          teamContacts: teamList(user.id), customers: customerList(user.id), businessProfile: bizProfile(user.id), businessDocuments: docList(user.id),
         });
       }
       // Honest-feedback poll (3 questions, anonymous, no signup).
@@ -1194,8 +1228,122 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM team_contacts WHERE id=? AND user_id=?').run(seg[3], user.id);
         return sendJSON(res, 200, { ok: true, team: teamList(user.id) });
       }
+
+      if (method === 'GET' && p === '/api/business/customers') {
+        const customers=customerList(user.id);
+        return sendJSON(res,200,{customers,due:customers.filter(c=>c.next_followup_date&&c.next_followup_date<=nyDay()),profile:bizProfile(user.id),documents:docList(user.id),googleLinked:!!user.google_sub});
+      }
+      if (method === 'POST' && p === '/api/business/profile') {
+        const b=await readBody(req); const link=String(b.reviewLink||'').trim().slice(0,500);
+        if(link&&!/^https?:\/\//i.test(link)) return sendJSON(res,400,{error:'Review link must start with http:// or https://'});
+        db.prepare("INSERT INTO business_profile(user_id,business_name,review_link) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET business_name=excluded.business_name,review_link=excluded.review_link,updated_at=datetime('now')").run(user.id,cleanHeader(b.businessName,160),link);
+        return sendJSON(res,200,{ok:true,profile:bizProfile(user.id)});
+      }
+      if (method === 'POST' && p === '/api/business/customers') {
+        const b=await readBody(req); const name=cleanHeader(b.name,160), email=cleanHeader(b.email,254).toLowerCase();
+        if(!name) return sendJSON(res,400,{error:'Give the customer a name.'});
+        if(email&&!EMAIL_RE.test(email)) return sendJSON(res,400,{error:'That customer email does not look valid.'});
+        const status=['lead','quoted','active','job_done','paid','lost'].includes(b.status)?b.status:'lead';
+        if(db.prepare('SELECT COUNT(*) n FROM customers WHERE user_id=?').get(user.id).n>=1000) return sendJSON(res,400,{error:'Customer list is full (1000).'});
+        const id=uid();
+        db.prepare('INSERT INTO customers(id,user_id,name,email,phone,status,notes,next_followup_date) VALUES(?,?,?,?,?,?,?,?)').run(id,user.id,name,email,cleanHeader(b.phone,40),status,String(b.notes||'').slice(0,2000),validDate(b.nextFollowupDate));
+        return sendJSON(res,200,{ok:true,customer:db.prepare('SELECT * FROM customers WHERE id=?').get(id),customers:customerList(user.id)});
+      }
+      if (method === 'PATCH' && seg[1]==='business' && seg[2]==='customers' && seg[3] && !seg[4]) {
+        const b=await readBody(req); const c=db.prepare('SELECT * FROM customers WHERE id=? AND user_id=?').get(seg[3],user.id);
+        if(!c) return sendJSON(res,404,{error:'Customer not found.'});
+        const status=['lead','quoted','active','job_done','paid','lost'].includes(b.status)?b.status:c.status;
+        db.prepare("UPDATE customers SET status=?,notes=?,next_followup_date=?,updated_at=datetime('now') WHERE id=? AND user_id=?").run(status,b.notes!==undefined?String(b.notes).slice(0,2000):c.notes,b.nextFollowupDate!==undefined?validDate(b.nextFollowupDate):c.next_followup_date,c.id,user.id);
+        return sendJSON(res,200,{ok:true,customers:customerList(user.id)});
+      }
+      if (method === 'DELETE' && seg[1]==='business' && seg[2]==='customers' && seg[3]) {
+        db.prepare('UPDATE business_documents SET customer_id=NULL WHERE customer_id=? AND user_id=?').run(seg[3],user.id);
+        db.prepare('DELETE FROM customers WHERE id=? AND user_id=?').run(seg[3],user.id);
+        return sendJSON(res,200,{ok:true,customers:customerList(user.id)});
+      }
+      if (method === 'POST' && seg[1]==='business' && seg[2]==='customers' && seg[3] && (seg[4]==='followup-draft'||seg[4]==='review-draft')) {
+        const b=await readBody(req); const c=db.prepare('SELECT * FROM customers WHERE id=? AND user_id=?').get(seg[3],user.id);
+        if(!c) return sendJSON(res,404,{error:'Customer not found.'});
+        if(!c.email||!EMAIL_RE.test(c.email)) return sendJSON(res,400,{error:'Add a valid email for this customer before drafting an email to them.'});
+        const profile=bizProfile(user.id); let subject,body,kind;
+        if(seg[4]==='review-draft'){
+          kind='review_request'; const link=String(b.reviewLink||profile.review_link||'').trim();
+          if(!/^https?:\/\//i.test(link)) return sendJSON(res,400,{error:'Save your review link first (Google/Yelp review page), then draft the request.'});
+          subject=`Thanks for choosing ${profile.business_name||'us'} — would you leave a review?`;
+          body=`Hi ${c.name},\n\nThanks for having ${profile.business_name||'us'}${b.job?' for '+String(b.job).slice(0,200):''}. If you were happy with the work, a short review would mean a lot and helps other local customers find us:\n\n${link}\n\nAnd if anything was not right, reply here first and I will make it right.\n\nThanks,\n${user.name||profile.business_name||''}`;
+          db.prepare("UPDATE customers SET status='job_done',updated_at=datetime('now') WHERE id=?").run(c.id);
+        } else {
+          kind='customer_followup';
+          subject=c.status==='quoted'?'Following up on your quote':'Just checking in';
+          body=`Hi ${c.name},\n\n${c.status==='quoted'?'Following up on the quote I sent — happy to answer questions, adjust anything, or get you scheduled if you are ready.':'Just checking in to see if you still need help with '+(c.notes?c.notes.slice(0,200):'your project')+'.'}\n\nNo pressure at all — reply here and I will take care of it.\n\nThanks,\n${user.name||profile.business_name||''}`;
+        }
+        if(b.subject) subject=b.subject; if(b.body) body=b.body;
+        const d=makeEmailDraft(user,kind,[{name:c.name,email:c.email}],subject,body,{customerId:c.id,nextFollowupDate:validDate(b.nextFollowupDate)});
+        return sendJSON(res,200,{ok:true,draftId:d.id,preview:d.preview,message:'Draft ready. Nothing has been sent — approve the exact draft to send.'});
+      }
+      if (method === 'POST' && p === '/api/business/documents') {
+        const b=await readBody(req); const kind=b.kind==='invoice'?'invoice':'quote';
+        const customer=b.customerId?db.prepare('SELECT * FROM customers WHERE id=? AND user_id=?').get(String(b.customerId),user.id):null;
+        if(b.customerId&&!customer) return sendJSON(res,404,{error:'Customer not found.'});
+        let items=[];
+        if(Array.isArray(b.lineItems)) items=b.lineItems;
+        else if(typeof b.lineItemsText==='string') items=b.lineItemsText.split(/\n+/).map(line=>{const parts=line.split('|').map(x=>x.trim());return {description:parts[0],qty:Number(parts[1]||1),price:Number(String(parts[2]||'').replace(/[^0-9.]/g,''))};});
+        items=items.slice(0,50).map(it=>({description:cleanHeader(it.description,200),qty:Math.min(10000,Math.max(0.01,Number(it.qty)||1)),price_cents:Math.round(Math.max(0,Number(it.price_cents!==undefined?it.price_cents/100:it.price)||0)*100)})).filter(it=>it.description);
+        if(!items.length) return sendJSON(res,400,{error:'Add at least one line item like: Labor | 2 | 75'});
+        const total=items.reduce((sum,it)=>sum+Math.round(it.qty*it.price_cents),0);
+        const count=db.prepare('SELECT COUNT(*) n FROM business_documents WHERE user_id=? AND kind=?').get(user.id,kind).n;
+        const number=(kind==='quote'?'Q-':'INV-')+(1001+count); const id=uid();
+        db.prepare('INSERT INTO business_documents(id,user_id,customer_id,kind,number,title,line_items,total_cents,due_date,notes) VALUES(?,?,?,?,?,?,?,?,?,?)')
+          .run(id,user.id,customer?.id||null,kind,number,cleanHeader(b.title,200),JSON.stringify(items),total,validDate(b.dueDate),String(b.notes||'').slice(0,2000));
+        if(customer&&kind==='quote') db.prepare("UPDATE customers SET status='quoted',updated_at=datetime('now') WHERE id=?").run(customer.id);
+        return sendJSON(res,200,{ok:true,document:docRow(db.prepare('SELECT * FROM business_documents WHERE id=?').get(id)),documents:docList(user.id)});
+      }
+      if (method === 'PATCH' && seg[1]==='business' && seg[2]==='documents' && seg[3] && !seg[4]) {
+        const b=await readBody(req);
+        if(!['draft','sent','accepted','paid','overdue','void'].includes(b.status)) return sendJSON(res,400,{error:'Pick a valid status.'});
+        const r=db.prepare("UPDATE business_documents SET status=?,updated_at=datetime('now') WHERE id=? AND user_id=?").run(b.status,seg[3],user.id);
+        if(!r.changes) return sendJSON(res,404,{error:'Document not found.'});
+        return sendJSON(res,200,{ok:true,documents:docList(user.id)});
+      }
+      if (method === 'DELETE' && seg[1]==='business' && seg[2]==='documents' && seg[3]) {
+        db.prepare('DELETE FROM business_documents WHERE id=? AND user_id=?').run(seg[3],user.id);
+        return sendJSON(res,200,{ok:true,documents:docList(user.id)});
+      }
+      if (method === 'POST' && seg[1]==='business' && seg[2]==='documents' && seg[3] && (seg[4]==='send-draft'||seg[4]==='chase-draft')) {
+        const b=await readBody(req); const doc=db.prepare('SELECT * FROM business_documents WHERE id=? AND user_id=?').get(seg[3],user.id);
+        if(!doc) return sendJSON(res,404,{error:'Document not found.'});
+        const customer=doc.customer_id?db.prepare('SELECT * FROM customers WHERE id=? AND user_id=?').get(doc.customer_id,user.id):null;
+        const email=cleanHeader(b.email||customer?.email,254).toLowerCase();
+        if(!EMAIL_RE.test(email)) return sendJSON(res,400,{error:'This document needs a customer with a valid email before it can be emailed.'});
+        const chase=seg[4]==='chase-draft';
+        if(chase&&doc.kind!=='invoice') return sendJSON(res,400,{error:'Payment reminders are for invoices.'});
+        const profile=bizProfile(user.id);
+        const subject=chase?`Friendly reminder: invoice ${doc.number} (${money(doc.total_cents)})`:`${doc.kind==='quote'?'Your quote':'Invoice'} ${doc.number} — ${money(doc.total_cents)}${profile.business_name?' from '+profile.business_name:''}`;
+        const d=makeEmailDraft(user,chase?'payment_chase':doc.kind,[{name:customer?.name||'',email}],subject,docEmailBody(doc,customer,profile,user.name||'',chase),{customerId:customer?.id||null,documentId:doc.id});
+        return sendJSON(res,200,{ok:true,draftId:d.id,preview:d.preview,message:'Draft ready. Nothing has been sent — approve the exact draft to send.'});
+      }
+      if (method === 'GET' && p === '/api/business/social') {
+        const rows=db.prepare("SELECT id,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind='social_post' ORDER BY created_at DESC LIMIT 30").all(user.id);
+        return sendJSON(res,200,{posts:rows.map(r=>({id:r.id,created_at:r.created_at,...JSON.parse(r.payload)}))});
+      }
+      if (method === 'POST' && p === '/api/business/social') {
+        const b=await readBody(req); const profile=bizProfile(user.id);
+        const name=cleanHeader(b.businessName||profile.business_name,160), type=cleanHeader(b.businessType,120), offer=String(b.offer||'').trim().slice(0,300);
+        if(!name||!offer) return sendJSON(res,400,{error:'Add your business name and what you want to promote this week.'});
+        const tag='#'+name.replace(/[^A-Za-z0-9]/g,'');
+        const captions=[
+          `This week at ${name}: ${offer}. Message us to get on the schedule. ${tag} #SmallBusiness`,
+          `Before you put it off another week — ${offer} at ${name}. Reply here and we will take care of the rest. ${tag}`,
+          `Local, reliable, and ready when you are. ${name} is offering ${offer} this week. ${tag} #SupportLocal`,
+          `Question for our neighbors: who needs ${type||'help'} done right the first time? ${offer} — ${name}. ${tag}`,
+          `We appreciate every customer who trusts ${name}. This week: ${offer}. Tag someone who needs this. ${tag}`,
+          `Spots fill fast. ${offer} at ${name} — send us a message today to claim yours. ${tag} #BookNow`,
+          `New week, same promise: honest work, fair prices, no runaround. ${offer} at ${name}. ${tag}`];
+        const posts=captions.map((caption,i)=>{const id=uid();db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id,user.id,'social_post',JSON.stringify({caption,day:i+1}));return {id,caption,day:i+1};});
+        return sendJSON(res,200,{ok:true,posts,message:'7 ready-to-post captions drafted. Copy and post them yourself — Deep Current never auto-posts.'});
+      }
       if (method === 'GET' && p === '/api/business/drafts') {
-        const rows = db.prepare("SELECT id,kind,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind IN ('team_email','meeting') ORDER BY created_at DESC LIMIT 20").all(user.id);
+        const rows = db.prepare("SELECT id,kind,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind IN ('team_email','meeting','customer_followup','quote','invoice','payment_chase','review_request') ORDER BY created_at DESC LIMIT 20").all(user.id);
         return sendJSON(res, 200, { drafts: rows.map(r => ({ id: r.id, created_at: r.created_at, preview: businessDraftPreview(r.kind, JSON.parse(r.payload)) })) });
       }
       if (method === 'POST' && p === '/api/business/draft') {
@@ -1234,14 +1382,16 @@ const server = http.createServer(async (req, res) => {
       if (method === 'POST' && p === '/api/business/approve') {
         const b = await readBody(req);
         const d = db.prepare('SELECT * FROM drafts WHERE id=? AND user_id=?').get(String(b.draftId || ''), user.id);
-        if (!d || d.status !== 'pending' || !['team_email','meeting'].includes(d.kind)) return sendJSON(res, 404, { error: 'Draft not found or already handled.' });
+        if (!d || d.status !== 'pending' || !['team_email','meeting',...BIZ_EMAIL_KINDS].includes(d.kind)) return sendJSON(res, 404, { error: 'Draft not found or already handled.' });
         if (b.approved !== true) return sendJSON(res, 400, { error: 'Approve the exact draft first — nothing sends without your approval.' });
         if (!user.google_sub) return sendJSON(res, 400, { error: 'Connect Google first (Business panel) so Deep Current can send from your Gmail and create the calendar event.' });
         const payload = JSON.parse(d.payload);
-        if (d.kind === 'team_email') {
+        if (BIZ_EMAIL_KINDS.includes(d.kind)) {
           const r = await gmailSend(user.id, payload.recipients, payload.subject, payload.body);
           if (r.status < 200 || r.status >= 300) { console.error('business email send failed', r.status, JSON.stringify(r.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Gmail could not send that email (Google returned ' + r.status + '). Draft kept — check Google connection and try again.' }); }
           db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
+          if (payload.customerId) db.prepare("UPDATE customers SET last_contact_at=datetime('now'), next_followup_date=COALESCE(?,next_followup_date), updated_at=datetime('now') WHERE id=? AND user_id=?").run(validDate(payload.nextFollowupDate),payload.customerId,user.id);
+          if (payload.documentId && ['quote','invoice'].includes(d.kind)) db.prepare("UPDATE business_documents SET status='sent', sent_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND user_id=?").run(payload.documentId,user.id);
           return sendJSON(res, 200, { ok: true, message: `Email sent to ${payload.recipients.length} recipient(s).`, gmailId: r.body?.id || null });
         }
         // meeting: calendar event with attendees + invites, then announcement email
@@ -1473,7 +1623,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM goals WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reminders WHERE user_id=?').run(id);
         db.prepare('DELETE FROM saved_links WHERE user_id=?').run(id);
-        db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(id); db.prepare('DELETE FROM customers WHERE user_id=?').run(id); db.prepare('DELETE FROM business_documents WHERE user_id=?').run(id); db.prepare('DELETE FROM business_profile WHERE user_id=?').run(id);
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reports WHERE user_id=?').run(id);
         db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);

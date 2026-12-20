@@ -1209,11 +1209,29 @@ const BIZ_TEMPLATES = {
 async function renderBusiness(v){
   const a = state.account || {};
   const preset = bizPreset; bizPreset = null;
-  v.innerHTML = `<div class="panel"><h2>💼 Business — email your team, schedule meetings</h2>
-  <p>Deep Current drafts it, <b>you approve the exact email or meeting before anything sends</b>. Sending runs through your own Google account (Gmail + Calendar). Premium is $4.99/mo — about $5 a month for an employee who never sleeps.</p>
+  v.innerHTML = `<div class="panel"><h2>💼 Business — customers, quotes, invoices, reviews</h2>
+  <p>Never lose a lead, a quote, or a payment again. Deep Current drafts it, <b>you approve the exact email or meeting before anything sends</b>. Sending runs through your own Google account (Gmail + Calendar). Premium is $4.99/mo — about $5 a month for an employee who never sleeps.</p>
   <div id="bizGoogle" class="sync-banner">${a.googleLinked
     ? '✅ <b>Google connected.</b> Approved emails send from your Gmail; approved meetings land on your Calendar with invites to attendees.'
     : '⚠ <b>Connect Google to send.</b> You can build your team list and drafts now, but sending needs your Gmail + Calendar. <div class="row" style="margin-top:8px"><button id="bizSignin">Sign in with Google</button></div>'}</div>
+
+  <div class="panel" style="margin:10px 0"><h3>💰 Money first — due today</h3><div id="bizDue"><p class="muted">Loading customers, quotes and invoices…</p></div></div>
+  <h3>🧑‍🤝‍🧑 Customers &amp; leads — follow-up that never forgets</h3>
+  <div id="bizCustomers"><p class="muted">Loading…</p></div>
+  <div class="row"><input id="cuName" placeholder="Customer name"><input id="cuEmail" placeholder="customer@email.com" inputmode="email"><input id="cuPhone" placeholder="Phone (optional)"></div>
+  <div class="row" style="margin-top:6px"><select id="cuStatus" style="width:auto"><option value="lead">Lead</option><option value="quoted">Quoted</option><option value="active">Active job</option><option value="job_done">Job done</option><option value="paid">Paid</option></select>
+  <label class="muted">Follow up <input id="cuWhen" type="date" style="width:auto"></label><input id="cuNotes" placeholder="Job / notes (e.g. roof repair quote)"><button id="cuAdd">Add customer</button></div>
+  <p class="muted" id="cuMsg">Due follow-ups surface here. Draft a nudge, approve the exact email, send from your Gmail.</p>
+  <h3>🧾 Quotes &amp; invoices</h3>
+  <div id="bizDocs"><p class="muted">Loading…</p></div>
+  <div class="row"><select id="docKind" style="width:auto"><option value="quote">Quote</option><option value="invoice">Invoice</option></select><select id="docCustomer" style="width:auto"><option value="">Pick customer</option></select><input id="docTitle" placeholder="Job title (e.g. Brake job)"><label class="muted">Due <input id="docDue" type="date" style="width:auto"></label></div>
+  <div class="row" style="margin-top:6px"><textarea id="docItems" rows="3" placeholder="One line per item: Description | qty | price&#10;Labor | 2 | 75&#10;Parts | 1 | 120"></textarea><button id="docAdd">Create draft</button></div>
+  <p class="muted" id="docMsg">Totals are calculated for you. Email it only after approving the exact draft below; chase unpaid invoices with a polite reminder draft.</p>
+  <h3>⭐ Reviews &amp; social posts</h3>
+  <div class="row"><input id="profName" placeholder="Business name"><input id="profReview" placeholder="Your Google/Yelp review link"><button id="profSave" class="ghost">Save</button></div>
+  <p class="muted">Mark a customer “Job done” then tap Review request on their row. <span id="profMsg"></span></p>
+  <div class="row"><input id="socType" placeholder="Business type (e.g. auto detailing)"><input id="socOffer" placeholder="This week's offer (e.g. 20% off full details)"><button id="socGen">Draft 7 posts</button></div>
+  <div id="bizSocial"><p class="muted">Ready-to-post captions appear here with copy buttons. Deep Current never auto-posts.</p></div>
   <h3>👥 Your team / employees</h3>
   <div id="bizTeam"><p class="muted">Loading…</p></div>
   <div class="row"><input id="bizName" placeholder="Name (e.g. Sam Carter)"><input id="bizEmail" placeholder="sam@company.com" inputmode="email"><input id="bizRole" placeholder="Role (optional)"><button id="bizAdd">Add employee</button></div>
@@ -1282,7 +1300,7 @@ async function renderBusiness(v){
         if (!confirm('Send exactly this? This emails real people from your Gmail.')) return;
         b.disabled = true; if (msg) msg.textContent = 'Sending…';
         try { const r = await api('/api/business/approve',{method:'POST',body:JSON.stringify({draftId:b.dataset.bizApprove,approved:true})});
-          if (msg) msg.textContent = '✅ ' + r.message; setTimeout(drawDrafts, 2500);
+          if (msg) msg.textContent = '✅ ' + r.message; setTimeout(()=>{drawDrafts(); if(typeof drawMoney==='function') drawMoney();}, 2500);
         } catch(e){ b.disabled=false; if (msg) msg.textContent = '⚠ ' + e.message; }
       });
       box.querySelectorAll('[data-biz-discard]').forEach(b=>b.onclick=async()=>{
@@ -1328,7 +1346,38 @@ async function renderBusiness(v){
       drawDrafts(); $('#bizDrafts').scrollIntoView({behavior:'smooth',block:'start'});
     } catch(e){ alert(e.message); }
   };
-  await drawTeam(); drawDrafts();
+
+  const moneyFmt = c => '$'+(Number(c||0)/100).toFixed(2);
+  let customers=[], documents=[];
+  const drawMoney = async () => {
+    try{
+      const r=await api('/api/business/customers'); customers=r.customers||[]; documents=r.documents||[];
+      if(r.profile){ $('#profName').value=r.profile.business_name||''; $('#profReview').value=r.profile.review_link||''; }
+      const open=documents.filter(d=>['sent','overdue','accepted'].includes(d.display_status));
+      $('#bizDue').innerHTML = `<b>${(r.due||[]).length}</b> follow-up(s) due · <b>${open.length}</b> open quote/invoice(s) · <b>${moneyFmt(open.filter(d=>d.kind==='invoice').reduce((a,d)=>a+d.total_cents,0))}</b> invoiced and unpaid` + ((r.due||[]).length?`<br><span class="muted">Due: ${esc(r.due.map(c=>c.name).join(', '))}</span>`:'');
+      $('#bizCustomers').innerHTML = customers.length ? customers.map(c=>`<div class="row ws-item"><span>🧑 ${esc(c.name)} <span class="muted">${esc(c.email||c.phone||'')} · ${esc(c.status.replace('_',' '))}${c.next_followup_date?' · follow up '+esc(c.next_followup_date):''}${c.notes?' · '+esc(c.notes):''}</span></span><span class="row"><button class="ghost" data-cu-follow="${esc(c.id)}">Follow-up draft</button><button class="ghost" data-cu-review="${esc(c.id)}">Review request</button><button class="ghost" data-cu-done="${esc(c.id)}">Job done</button><button class="ghost" data-cu-del="${esc(c.id)}">Remove</button></span></div>`).join('') : '<p class="muted">No customers yet — add your first lead below and never forget to follow up again.</p>';
+      $('#docCustomer').innerHTML='<option value="">Pick customer</option>'+customers.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+      $('#bizDocs').innerHTML = documents.length ? documents.map(d=>`<div class="row ws-item"><span>🧾 <b>${esc(d.number)}</b> ${esc(d.title||'')} <span class="muted">${esc(d.customer_name||'')} · ${moneyFmt(d.total_cents)} · ${esc(d.display_status)}${d.due_date?' · due '+esc(d.due_date):''}</span></span><span class="row"><button class="ghost" data-doc-send="${esc(d.id)}">Email draft</button>${d.kind==='invoice'?`<button class="ghost" data-doc-chase="${esc(d.id)}">Chase payment</button>`:''}<select data-doc-status="${esc(d.id)}" style="width:auto">${['draft','sent','accepted','paid','void'].map(x=>`<option value="${x}" ${d.status===x?'selected':''}>${x}</option>`).join('')}</select><button class="ghost" data-doc-del="${esc(d.id)}">Delete</button></span></div>`).join('') : '<p class="muted">No quotes or invoices yet.</p>';
+      const draftAndShow=async(url,body={})=>{ await api(url,{method:'POST',body:JSON.stringify(body)}); await drawDrafts(); $('#bizDrafts').scrollIntoView({behavior:'smooth',block:'start'}); };
+      v.querySelectorAll('[data-cu-follow]').forEach(b=>b.onclick=async()=>{try{await draftAndShow('/api/business/customers/'+b.dataset.cuFollow+'/followup-draft');}catch(e){alert(e.message);}});
+      v.querySelectorAll('[data-cu-review]').forEach(b=>b.onclick=async()=>{try{await draftAndShow('/api/business/customers/'+b.dataset.cuReview+'/review-draft'); drawMoney();}catch(e){alert(e.message);}});
+      v.querySelectorAll('[data-cu-done]').forEach(b=>b.onclick=async()=>{await api('/api/business/customers/'+b.dataset.cuDone,{method:'PATCH',body:JSON.stringify({status:'job_done'})}); drawMoney();});
+      v.querySelectorAll('[data-cu-del]').forEach(b=>b.onclick=async()=>{if(confirm('Remove this customer?')){await api('/api/business/customers/'+b.dataset.cuDel,{method:'DELETE'}); drawMoney();}});
+      v.querySelectorAll('[data-doc-send]').forEach(b=>b.onclick=async()=>{try{await draftAndShow('/api/business/documents/'+b.dataset.docSend+'/send-draft');}catch(e){alert(e.message);}});
+      v.querySelectorAll('[data-doc-chase]').forEach(b=>b.onclick=async()=>{try{await draftAndShow('/api/business/documents/'+b.dataset.docChase+'/chase-draft');}catch(e){alert(e.message);}});
+      v.querySelectorAll('[data-doc-status]').forEach(sel=>sel.onchange=async()=>{await api('/api/business/documents/'+sel.dataset.docStatus,{method:'PATCH',body:JSON.stringify({status:sel.value})}); drawMoney();});
+      v.querySelectorAll('[data-doc-del]').forEach(b=>b.onclick=async()=>{if(confirm('Delete this document?')){await api('/api/business/documents/'+b.dataset.docDel,{method:'DELETE'}); drawMoney();}});
+    }catch{ $('#bizDue').innerHTML='<p class="muted">Business money tools unavailable right now.</p>'; }
+  };
+  const drawSocial=async()=>{ try{ const r=await api('/api/business/social'); if(r.posts?.length) $('#bizSocial').innerHTML=r.posts.map(post=>`<div class="panel" style="margin:6px 0"><span class="muted">Day ${esc(post.day)}</span><p>${esc(post.caption)}</p><button class="ghost" data-soc-copy="${esc(post.id)}">Copy post</button> <button class="ghost" data-soc-del="${esc(post.id)}">Discard</button></div>`).join('');
+    v.querySelectorAll('[data-soc-copy]').forEach(b=>b.onclick=async()=>{const post=r.posts.find(x=>x.id===b.dataset.socCopy); try{await navigator.clipboard.writeText(post.caption); b.textContent='Copied ✓';}catch{prompt('Copy this post:',post.caption);}});
+    v.querySelectorAll('[data-soc-del]').forEach(b=>b.onclick=async()=>{await api('/api/business/discard',{method:'POST',body:JSON.stringify({draftId:b.dataset.socDel})}); drawSocial();});
+  }catch{} };
+  $('#cuAdd').onclick=async()=>{const m=$('#cuMsg');try{await api('/api/business/customers',{method:'POST',body:JSON.stringify({name:$('#cuName').value,email:$('#cuEmail').value,phone:$('#cuPhone').value,status:$('#cuStatus').value,nextFollowupDate:$('#cuWhen').value,notes:$('#cuNotes').value})});m.textContent='✅ Customer saved.';$('#cuName').value='';$('#cuEmail').value='';$('#cuPhone').value='';$('#cuNotes').value='';drawMoney();}catch(e){m.textContent='⚠ '+e.message;}};
+  $('#docAdd').onclick=async()=>{const m=$('#docMsg');try{const r=await api('/api/business/documents',{method:'POST',body:JSON.stringify({kind:$('#docKind').value,customerId:$('#docCustomer').value||null,title:$('#docTitle').value,dueDate:$('#docDue').value,lineItemsText:$('#docItems').value})});m.textContent=`✅ ${r.document.number} created — ${moneyFmt(r.document.total_cents)}. Tap Email draft on its row when ready.`;drawMoney();}catch(e){m.textContent='⚠ '+e.message;}};
+  $('#profSave').onclick=async()=>{try{await api('/api/business/profile',{method:'POST',body:JSON.stringify({businessName:$('#profName').value,reviewLink:$('#profReview').value})});$('#profMsg').textContent='Saved ✓';}catch(e){$('#profMsg').textContent=e.message;}};
+  $('#socGen').onclick=async()=>{try{await api('/api/business/profile',{method:'POST',body:JSON.stringify({businessName:$('#profName').value,reviewLink:$('#profReview').value})});await api('/api/business/social',{method:'POST',body:JSON.stringify({businessName:$('#profName').value,businessType:$('#socType').value,offer:$('#socOffer').value})});drawSocial();}catch(e){alert(e.message);}};
+  await drawTeam(); drawDrafts(); drawMoney(); drawSocial();
   if (preset === 'meeting') { const el=$('#mtTitle'); if(el){el.focus(); el.scrollIntoView({block:'center'});} }
   if (preset && BIZ_TEMPLATES[preset]) { const t=BIZ_TEMPLATES[preset]; $('#emSubject').value=t.subject; $('#emBody').value=t.body; $('#emSubject').scrollIntoView({block:'center'}); }
   if (preset === 'team') { const el=$('#emSubject'); if(el) el.scrollIntoView({block:'center'}); }
