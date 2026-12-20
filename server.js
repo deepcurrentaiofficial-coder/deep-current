@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS referral_earnings (id TEXT PRIMARY KEY, referrer_user
 CREATE TABLE IF NOT EXISTS site_feedback (id TEXT PRIMARY KEY, user_id TEXT, email TEXT, like TEXT DEFAULT '', audience TEXT DEFAULT 'visitor', worked TEXT DEFAULT '', fix TEXT DEFAULT '', page TEXT DEFAULT '/', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, text TEXT NOT NULL, remind_at TEXT, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS saved_links (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT DEFAULT '', url TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS team_contacts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(user_id,email));
 CREATE TABLE IF NOT EXISTS referral_payouts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'requested', note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 `);
 // referral columns on older DBs
@@ -459,6 +460,72 @@ function connectedProviders(userId) {
   };
 }
 
+
+// ---------- Business tools: team list, draft-then-approve email/meetings ----------
+// Nothing is ever sent or created from chat alone. The Business panel builds
+// an exact draft (recipients, subject, body / event details), the owner reads
+// it, and only an explicit approve call executes it through their own Google
+// account (gmail.send + calendar.events scopes already granted at sign-in).
+const EMAIL_RE = /^[^\s@<>()[\]\\.,;:"']+@[^\s@<>()[\]\\.,;:"']+\.[^\s@<>()[\]\\.,;:"']+$/;
+const cleanHeader = (v, max=300) => String(v || '').replace(/[\r\n]+/g, ' ').trim().slice(0, max);
+function parseRecipients(input, userId) {
+  const out = [], seen = new Set();
+  const add = (email, name='') => {
+    email = cleanHeader(email, 254).toLowerCase();
+    if (!EMAIL_RE.test(email) || seen.has(email)) return;
+    seen.add(email); out.push({ email, name: cleanHeader(name, 120) });
+  };
+  if (Array.isArray(input)) for (const r of input) {
+    if (typeof r === 'string') r.split(/[,\s;]+/).forEach(e => add(e));
+    else if (r && typeof r === 'object') add(r.email, r.name);
+  } else if (typeof input === 'string') input.split(/[,\s;]+/).forEach(e => add(e));
+  return out.slice(0, 50);
+}
+function teamList(userId) {
+  return db.prepare('SELECT id,name,email,role,created_at FROM team_contacts WHERE user_id=? ORDER BY name COLLATE NOCASE, email').all(userId);
+}
+function fmtWhen(iso, tz) {
+  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz || 'America/New_York', weekday:'long', month:'long', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short' }).format(new Date(iso)); }
+  catch { return new Date(iso).toUTCString(); }
+}
+// Meeting announcement template: date/time/agenda, exact text the owner approves.
+function meetingAnnouncement({ title, startISO, endISO, tz, location, agenda, senderName }) {
+  const lines = [
+    'Hi team,',
+    '',
+    `There is a meeting scheduled: ${title}`,
+    `When: ${fmtWhen(startISO, tz)}${endISO ? ' – ' + fmtWhen(endISO, tz) : ''}`,
+  ];
+  if (location) lines.push(`Where: ${location}`);
+  if (agenda) lines.push('', 'Agenda:', agenda);
+  lines.push('', 'You will also receive a calendar invite for this meeting — please accept it so we know you can make it. Reply to this email if you cannot attend.', '', 'Thanks,', senderName || 'Your manager');
+  return { subject: `Meeting: ${title} — ${fmtWhen(startISO, tz)}`, body: lines.join('\n') };
+}
+async function googleApiPost(userId, url, payload) {
+  let token = await googleAccess(userId);
+  if (!token) return { status: 401, body: null };
+  const call = (t) => fetchTimeout(url, { method:'POST', headers:{ 'Authorization':'Bearer '+t, 'Content-Type':'application/json', 'User-Agent':UA, 'Accept':'application/json' }, body: JSON.stringify(payload) }, 30000);
+  let r = await call(token);
+  if (r.status === 401) { token = await googleAccess(userId); if (token) r = await call(token); }
+  const body = await r.json().catch(() => null);
+  return { status: r.status, body };
+}
+async function gmailSend(userId, recipients, subject, bodyText) {
+  const to = recipients.map(r => r.name ? `${r.name.replace(/[<>"\r\n]/g,'')} <${r.email}>` : r.email).join(', ');
+  const raw = Buffer.from(`To: ${to}\r\nSubject: ${cleanHeader(subject)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${bodyText}`, 'utf8').toString('base64url');
+  return googleApiPost(userId, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { raw });
+}
+function businessDraftPreview(kind, payload) {
+  if (kind === 'meeting') return {
+    kind, title: payload.title, when: fmtWhen(payload.startISO, payload.tz), ends: fmtWhen(payload.endISO, payload.tz),
+    location: payload.location || '', agenda: payload.agenda || '',
+    recipients: payload.recipients, emailSubject: payload.emailSubject, emailBody: payload.emailBody,
+    summary: `Create calendar event "${payload.title}" (${fmtWhen(payload.startISO, payload.tz)}) with ${payload.recipients.length} attendee(s), send calendar invites, and email the announcement below to the same people.`,
+  };
+  return { kind, recipients: payload.recipients, subject: payload.subject, body: payload.body,
+    summary: `Send this exact email to ${payload.recipients.length} recipient(s): ${payload.recipients.map(r=>r.email).join(', ')}` };
+}
+
 // ---------- static ----------
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
@@ -560,6 +627,10 @@ async function handleChat(req, res, user) {
     for (const r of openRems) wsLines.push(`- [reminder] ${r.text}${r.remind_at ? ' (at ' + r.remind_at + ')' : ''}`);
     if (wsLines.length) sysParts.push("The user's open goals/tasks and reminders in their Deep Current workspace (use them when relevant, e.g. planning their day; do not invent others, and do not claim you can send push notifications):\n" + wsLines.join('\n'));
   } catch {}
+  try {
+    const team = teamList(user.id);
+    sysParts.push('Business tools: this account ' + (team.length ? `has a team list of ${team.length} employee contact(s): ${team.map(t=>t.name?t.name+' <'+t.email+'>':t.email).join(', ')}.` : 'has no team contacts saved yet (they add employees in the Business panel).') + ' When the user wants to email their team/employees, schedule a meeting/appointment, send an announcement or a follow-up, help them draft the exact subject/body or meeting title/agenda, then tell them to open the Business panel (briefcase button / starters) to pick recipients, review the exact draft, and tap Approve — that is what actually sends the email or creates the calendar event with invites through their Google account. Never claim you sent an email or created an event from chat; chat alone cannot send.');
+  } catch {}
   if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
   const messages = [{ role: 'system', content: sysParts.join('\n\n') },
     ...history.map(m => ({ role: m.role, content: m.content })),
@@ -646,6 +717,8 @@ function linkGoogleUser(user, profile, tok) {
     db.prepare('UPDATE goals SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE reminders SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE saved_links SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('INSERT OR IGNORE INTO team_contacts(id,user_id,name,email,role,created_at) SELECT id,?,name,email,role,created_at FROM team_contacts WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(user.id);
     db.prepare('UPDATE tokens SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     // Carry first-touch referral attribution into the merged account (unless
     // the Google account already has one, or it would become self-referral).
@@ -705,6 +778,7 @@ const server = http.createServer(async (req, res) => {
       '/ai-email-calendar-assistant': 'ai-email-calendar-assistant.html',
       '/pricing': 'pricing.html',
       '/models': 'models.html',
+      '/for-business': 'for-business.html',
     };
     if (method === 'GET' && SEO_PAGES[p]) return serveFile(req, res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
     if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-try2'}); return res.end('ok'); }
@@ -975,6 +1049,7 @@ const server = http.createServer(async (req, res) => {
           goals: db.prepare('SELECT type,title,status,due_date,notes,created_at FROM goals WHERE user_id=? ORDER BY created_at DESC').all(user.id),
           reminders: db.prepare('SELECT text,remind_at,done,created_at FROM reminders WHERE user_id=? ORDER BY created_at DESC').all(user.id),
           savedLinks: db.prepare('SELECT title,url,created_at FROM saved_links WHERE user_id=? ORDER BY created_at DESC').all(user.id),
+          teamContacts: teamList(user.id),
         });
       }
       // Honest-feedback poll (3 questions, anonymous, no signup).
@@ -1085,6 +1160,114 @@ const server = http.createServer(async (req, res) => {
         }
         return sendJSON(res, 200, { connected: true, text: typeof body === 'string' ? body : JSON.stringify(body) });
       }
+
+      // ---- Business: team contacts + draft-then-approve actions ----
+      if (method === 'GET' && p === '/api/business/team') {
+        return sendJSON(res, 200, { team: teamList(user.id), googleLinked: !!user.google_sub });
+      }
+      if (method === 'POST' && p === '/api/business/team') {
+        const b = await readBody(req);
+        // Accept one contact or a pasted list "Name <email>, email2, ..."
+        const items = [];
+        if (Array.isArray(b.contacts)) items.push(...b.contacts);
+        else if (b.email || b.name) items.push({ name: b.name, email: b.email, role: b.role });
+        else if (typeof b.text === 'string') {
+          for (const part of b.text.split(/[\n;]+/)) {
+            const m = part.match(/^(.*?)[<\s]*([^\s@<>]+@[^\s@<>]+)>?\s*$/);
+            if (m) items.push({ name: m[1].replace(/[,<>]/g,'').trim(), email: m[2] });
+          }
+        }
+        let added = 0; const skipped = [];
+        for (const it of items.slice(0, 100)) {
+          const email = cleanHeader(it?.email, 254).toLowerCase();
+          if (!EMAIL_RE.test(email)) { if (email) skipped.push(email); continue; }
+          const n = db.prepare('SELECT COUNT(*) AS n FROM team_contacts WHERE user_id=?').get(user.id).n;
+          if (n >= 200) return sendJSON(res, 400, { error: 'Team list is full (200 contacts).' });
+          const r = db.prepare('INSERT OR IGNORE INTO team_contacts(id,user_id,name,email,role) VALUES(?,?,?,?,?)')
+            .run(uid(), user.id, cleanHeader(it?.name,120), email, cleanHeader(it?.role,120));
+          if (r.changes) added++; else skipped.push(email + ' (already on list)');
+        }
+        if (!added && !skipped.length) return sendJSON(res, 400, { error: 'Add a name and a valid email, or paste a list like: Sam <sam@company.com>' });
+        return sendJSON(res, 200, { ok: true, added, skipped, team: teamList(user.id) });
+      }
+      if (method === 'DELETE' && seg[1] === 'business' && seg[2] === 'team' && seg[3]) {
+        db.prepare('DELETE FROM team_contacts WHERE id=? AND user_id=?').run(seg[3], user.id);
+        return sendJSON(res, 200, { ok: true, team: teamList(user.id) });
+      }
+      if (method === 'GET' && p === '/api/business/drafts') {
+        const rows = db.prepare("SELECT id,kind,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind IN ('team_email','meeting') ORDER BY created_at DESC LIMIT 20").all(user.id);
+        return sendJSON(res, 200, { drafts: rows.map(r => ({ id: r.id, created_at: r.created_at, preview: businessDraftPreview(r.kind, JSON.parse(r.payload)) })) });
+      }
+      if (method === 'POST' && p === '/api/business/draft') {
+        const b = await readBody(req);
+        const kind = b.kind === 'meeting' ? 'meeting' : 'team_email';
+        let recipients = parseRecipients(b.recipients);
+        if (b.toTeam) { const seen = new Set(recipients.map(r=>r.email)); for (const t of teamList(user.id)) if (!seen.has(t.email)) recipients.push({ email: t.email, name: t.name }); recipients = recipients.slice(0,50); }
+        if (!recipients.length) return sendJSON(res, 400, { error: 'Pick at least one recipient — add employees to your team list or type an email.' });
+        let payload;
+        if (kind === 'meeting') {
+          const title = cleanHeader(b.title, 200);
+          const start = new Date(b.startISO || b.start || '');
+          if (!title) return sendJSON(res, 400, { error: 'Give the meeting a title.' });
+          if (isNaN(start)) return sendJSON(res, 400, { error: 'Pick a meeting date and time.' });
+          const durMin = Math.min(480, Math.max(5, Number(b.durationMin) || 60));
+          const end = b.endISO && !isNaN(new Date(b.endISO)) ? new Date(b.endISO) : new Date(start.getTime() + durMin*60000);
+          if (end <= start) return sendJSON(res, 400, { error: 'Meeting end must be after the start.' });
+          const tz = cleanHeader(b.tz, 60) || 'America/New_York';
+          const location = cleanHeader(b.location, 200), agenda = String(b.agenda || '').slice(0, 4000);
+          const ann = meetingAnnouncement({ title, startISO: start.toISOString(), endISO: end.toISOString(), tz, location, agenda, senderName: user.name || '' });
+          payload = { title, startISO: start.toISOString(), endISO: end.toISOString(), tz, location, agenda, recipients,
+            emailSubject: cleanHeader(b.emailSubject,300) || ann.subject,
+            emailBody: String(b.emailBody || ann.body).slice(0, 8000) };
+        } else {
+          const subject = cleanHeader(b.subject, 300);
+          const bodyText = String(b.body || '').slice(0, 8000);
+          if (!subject) return sendJSON(res, 400, { error: 'Give the email a subject.' });
+          if (!bodyText.trim()) return sendJSON(res, 400, { error: 'Write the email body first.' });
+          payload = { subject, body: bodyText, recipients, template: cleanHeader(b.template, 40) };
+        }
+        const id = uid();
+        db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id, user.id, kind, JSON.stringify(payload));
+        return sendJSON(res, 200, { ok: true, draftId: id, preview: businessDraftPreview(kind, payload),
+          message: 'Draft ready. Nothing has been sent — read the exact draft and approve it to send.' });
+      }
+      if (method === 'POST' && p === '/api/business/approve') {
+        const b = await readBody(req);
+        const d = db.prepare('SELECT * FROM drafts WHERE id=? AND user_id=?').get(String(b.draftId || ''), user.id);
+        if (!d || d.status !== 'pending' || !['team_email','meeting'].includes(d.kind)) return sendJSON(res, 404, { error: 'Draft not found or already handled.' });
+        if (b.approved !== true) return sendJSON(res, 400, { error: 'Approve the exact draft first — nothing sends without your approval.' });
+        if (!user.google_sub) return sendJSON(res, 400, { error: 'Connect Google first (Business panel) so Deep Current can send from your Gmail and create the calendar event.' });
+        const payload = JSON.parse(d.payload);
+        if (d.kind === 'team_email') {
+          const r = await gmailSend(user.id, payload.recipients, payload.subject, payload.body);
+          if (r.status < 200 || r.status >= 300) { console.error('business email send failed', r.status, JSON.stringify(r.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Gmail could not send that email (Google returned ' + r.status + '). Draft kept — check Google connection and try again.' }); }
+          db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
+          return sendJSON(res, 200, { ok: true, message: `Email sent to ${payload.recipients.length} recipient(s).`, gmailId: r.body?.id || null });
+        }
+        // meeting: calendar event with attendees + invites, then announcement email
+        const event = {
+          summary: payload.title,
+          location: payload.location || undefined,
+          description: (payload.agenda ? 'Agenda:\n' + payload.agenda + '\n\n' : '') + 'Scheduled with Deep Current.',
+          start: { dateTime: payload.startISO, timeZone: payload.tz },
+          end: { dateTime: payload.endISO, timeZone: payload.tz },
+          attendees: payload.recipients.map(r => ({ email: r.email, displayName: r.name || undefined })),
+          reminders: { useDefault: true },
+        };
+        const ev = await googleApiPost(user.id, 'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all', event);
+        if (ev.status < 200 || ev.status >= 300) { console.error('business event create failed', ev.status, JSON.stringify(ev.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Calendar could not create that meeting (Google returned ' + ev.status + '). Draft kept — nothing was sent.' }); }
+        const mail = await gmailSend(user.id, payload.recipients, payload.emailSubject, payload.emailBody);
+        db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
+        const mailOk = mail.status >= 200 && mail.status < 300;
+        return sendJSON(res, 200, { ok: true, eventId: ev.body?.id || null, eventLink: ev.body?.htmlLink || null, emailSent: mailOk,
+          message: mailOk ? `Meeting created, calendar invites sent, and announcement emailed to ${payload.recipients.length} attendee(s).`
+                           : 'Meeting created and calendar invites sent, but the announcement email failed — attendees still have the calendar invite.' });
+      }
+      if (method === 'POST' && p === '/api/business/discard') {
+        const b = await readBody(req);
+        db.prepare("UPDATE drafts SET status='discarded' WHERE id=? AND user_id=? AND status='pending'").run(String(b.draftId || ''), user.id);
+        return sendJSON(res, 200, { ok: true });
+      }
       if (method === 'POST' && p === '/api/integrations/draft') {
         const b = await readBody(req);
         const id = uid();
@@ -1100,7 +1283,7 @@ const server = http.createServer(async (req, res) => {
         if (d.kind === 'email') {
           const token = await googleAccess(user.id);
           if (!token) return sendJSON(res, 400, { error: 'Gmail is not connected.' });
-          const raw = Buffer.from(`To: ${payload.to}\r\nSubject: ${payload.subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${payload.body}`).toString('base64url');
+          const raw = Buffer.from(`To: ${cleanHeader(payload.to)}\r\nSubject: ${cleanHeader(payload.subject)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${payload.body}`).toString('base64url');
           const r = await fetchTimeout('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': UA }, body: JSON.stringify({ raw }) }, 30000);
           if (!r.ok) return sendJSON(res, 502, { error: 'Gmail send failed.' });
           db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
@@ -1290,6 +1473,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM goals WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reminders WHERE user_id=?').run(id);
         db.prepare('DELETE FROM saved_links WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(id);
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reports WHERE user_id=?').run(id);
         db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);

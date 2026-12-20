@@ -497,7 +497,7 @@ function showView(name) {
   if (name === 'chat') { $('#view-chat').classList.remove('hidden'); $('#view').classList.remove('active'); return; }
   $('#view-chat').classList.add('hidden');
   const v = $('#view'); v.classList.add('active');
-  ({ workspace: renderWorkspace, goals: renderGoals, memory: renderMemory, integrations: renderIntegrations, upgrade: renderUpgrade, avatar: renderAvatar, account: renderAccount }[name] || (() => {}))(v);
+  ({ workspace: renderWorkspace, business: renderBusiness, goals: renderGoals, memory: renderMemory, integrations: renderIntegrations, upgrade: renderUpgrade, avatar: renderAvatar, account: renderAccount }[name] || (() => {}))(v);
 }
 // ---------- Avatars & voices (like Muse: pick one, customize it, pick a voice) ----------
 const AVATARS = [
@@ -1194,6 +1194,146 @@ async function renderAccount(v) {
   }
 }
 
+
+// ---------- Business: team email + meetings (draft-then-approve) ----------
+// Ripple drafts; the owner approves the EXACT email/event before anything
+// sends. Sending runs through the owner's own Google account (Gmail +
+// Calendar). No approval = nothing sent, ever.
+let bizPreset = null;
+function openBusiness(preset){ bizPreset = preset || null; showView('business'); }
+const BIZ_TEMPLATES = {
+  announcement: { subject:'Team announcement: ', body:'Hi team,\n\n[What is happening, and when]\n\n[What you need from everyone, and by when]\n\nReply to this email with any questions.\n\nThanks,' },
+  reminder: { subject:'Reminder: appointment on [date] at [time]', body:'Hi,\n\nA quick reminder about our appointment on [date] at [time] at [place / call link].\n\nPlease reply to confirm you can still make it, or let me know if we need to reschedule.\n\nThanks,' },
+  followup: { subject:'Following up: ', body:'Hi,\n\nFollowing up on [topic] from [date]. [One-line recap.]\n\nNext step: [what happens next, and by when].\n\nLet me know if you need anything from me.\n\nThanks,' },
+};
+async function renderBusiness(v){
+  const a = state.account || {};
+  const preset = bizPreset; bizPreset = null;
+  v.innerHTML = `<div class="panel"><h2>💼 Business — email your team, schedule meetings</h2>
+  <p>Deep Current drafts it, <b>you approve the exact email or meeting before anything sends</b>. Sending runs through your own Google account (Gmail + Calendar). Premium is $4.99/mo — about $5 a month for an employee who never sleeps.</p>
+  <div id="bizGoogle" class="sync-banner">${a.googleLinked
+    ? '✅ <b>Google connected.</b> Approved emails send from your Gmail; approved meetings land on your Calendar with invites to attendees.'
+    : '⚠ <b>Connect Google to send.</b> You can build your team list and drafts now, but sending needs your Gmail + Calendar. <div class="row" style="margin-top:8px"><button id="bizSignin">Sign in with Google</button></div>'}</div>
+  <h3>👥 Your team / employees</h3>
+  <div id="bizTeam"><p class="muted">Loading…</p></div>
+  <div class="row"><input id="bizName" placeholder="Name (e.g. Sam Carter)"><input id="bizEmail" placeholder="sam@company.com" inputmode="email"><input id="bizRole" placeholder="Role (optional)"><button id="bizAdd">Add employee</button></div>
+  <div class="row" style="margin-top:6px"><textarea id="bizPaste" rows="2" placeholder="…or paste a list, one per line: Sam Carter <sam@company.com>"></textarea><button class="ghost" id="bizPasteAdd">Add list</button></div>
+  <p class="muted" id="bizTeamMsg">Saved to your account${a.googleLinked?' and synced across devices':' (guest account in this browser — sign in with Google to sync)'}. Only people you add ever get emailed.</p></div>
+  <div class="panel"><h3>📅 Schedule a meeting / appointment</h3>
+  <div class="row"><input id="mtTitle" placeholder="Meeting title (e.g. Weekly team meeting)"></div>
+  <div class="row" style="margin-top:6px"><input id="mtWhen" type="datetime-local" style="width:auto" aria-label="Meeting date and time">
+  <select id="mtDur" style="width:auto" aria-label="Duration"><option value="30">30 min</option><option value="60" selected>1 hour</option><option value="90">90 min</option><option value="120">2 hours</option></select>
+  <input id="mtWhere" placeholder="Where (office, address, or call link)"></div>
+  <div class="row" style="margin-top:6px"><textarea id="mtAgenda" rows="3" placeholder="Agenda — what you will cover, one item per line"></textarea></div>
+  <div id="mtAttendees" class="muted">Attendees: loading team…</div>
+  <div class="row" style="margin-top:6px"><input id="mtExtra" placeholder="Extra attendee emails (comma separated, optional)"></div>
+  <div class="row" style="margin-top:8px"><button id="mtDraft">Draft meeting + announcement email</button></div>
+  <p class="muted">You will see the exact calendar event and the exact announcement email (date, time, agenda) before approving. Approving creates the event, sends calendar invites, and emails every attendee.</p></div>
+  <div class="panel"><h3>✉️ Email your team</h3>
+  <div class="row"><button class="ghost" data-biz-tpl="announcement">📣 Announcement</button><button class="ghost" data-biz-tpl="reminder">⏰ Appointment reminder</button><button class="ghost" data-biz-tpl="followup">↩️ Follow-up</button></div>
+  <div class="row" style="margin-top:6px"><input id="emSubject" placeholder="Subject"></div>
+  <div class="row" style="margin-top:6px"><textarea id="emBody" rows="6" placeholder="Write the email, or tap a template above. Ask Ripple in chat to draft it, then paste it here."></textarea></div>
+  <div id="emAttendees" class="muted">Recipients: loading team…</div>
+  <div class="row" style="margin-top:6px"><input id="emExtra" placeholder="Extra recipient emails (comma separated, optional)"></div>
+  <div class="row" style="margin-top:8px"><button id="emDraft">Draft email for approval</button><button class="ghost" id="emAskRipple">Ask Ripple to draft it in chat</button></div></div>
+  <div class="panel"><h3>📝 Drafts waiting for your approval</h3><div id="bizDrafts"><p class="muted">Loading…</p></div>
+  <p class="muted">Nothing here has been sent. Read the exact draft, then Approve &amp; send — or Discard it.</p></div>`;
+  const si = $('#bizSignin'); if (si) si.onclick = signInGoogle;
+  let team = [];
+  const attendeeBox = (id, cls) => {
+    const box = document.getElementById(id); if (!box) return;
+    box.innerHTML = team.length
+      ? team.map(t=>`<label style="display:block;margin:4px 0"><input type="checkbox" class="${cls}" value="${esc(t.email)}" checked style="width:auto"> ${esc(t.name||t.email)} <span class="muted">&lt;${esc(t.email)}&gt;${t.role?' · '+esc(t.role):''}</span></label>`).join('')
+      : 'No team contacts yet — add employees above, or type extra emails below.';
+  };
+  const drawTeam = async () => {
+    try {
+      const r = await api('/api/business/team'); team = r.team || [];
+      $('#bizTeam').innerHTML = team.length
+        ? team.map(t=>`<div class="row ws-item"><span>👤 ${esc(t.name||'(no name)')} <span class="muted">&lt;${esc(t.email)}&gt;${t.role?' · '+esc(t.role):''}</span></span><button class="ghost" data-biz-del="${esc(t.id)}">Remove</button></div>`).join('')
+        : '<p class="muted">No employees yet — add your first one below.</p>';
+      v.querySelectorAll('[data-biz-del]').forEach(b=>b.onclick=async()=>{ await api('/api/business/team/'+b.dataset.bizDel,{method:'DELETE'}); drawTeam(); });
+    } catch { $('#bizTeam').innerHTML = '<p class="muted">Team list unavailable right now.</p>'; }
+    attendeeBox('mtAttendees','mt-att'); attendeeBox('emAttendees','em-att');
+  };
+  const picked = (cls, extraId) => {
+    const out = [...v.querySelectorAll('.'+cls+':checked')].map(c=>c.value);
+    const extra = document.getElementById(extraId).value.trim();
+    if (extra) out.push(...extra.split(/[,\s;]+/).filter(Boolean));
+    return out;
+  };
+  const drawDrafts = async () => {
+    const box = $('#bizDrafts'); if (!box) return;
+    try {
+      const { drafts } = await api('/api/business/drafts');
+      if (!drafts.length) { box.innerHTML = '<p class="muted">No drafts waiting. Draft a meeting or email above.</p>'; return; }
+      box.innerHTML = drafts.map(d=>{
+        const p = d.preview;
+        const head = p.kind==='meeting'
+          ? `<b>📅 ${esc(p.title)}</b><br><span class="muted">${esc(p.when)}${p.location?' · '+esc(p.location):''}</span><br><span class="muted">Attendees: ${esc(p.recipients.map(r=>r.email).join(', '))}</span>`
+          : `<b>✉️ ${esc(p.subject)}</b><br><span class="muted">To: ${esc(p.recipients.map(r=>r.email).join(', '))}</span>`;
+        const body = p.kind==='meeting' ? ('Subject: '+p.emailSubject+'\n\n'+p.emailBody) : p.body;
+        return `<div class="panel" style="margin:8px 0">${head}<p class="muted">${esc(p.summary)}</p><pre class="ws-pre">${esc(body)}</pre>
+        <div class="row"><button data-biz-approve="${esc(d.id)}">✅ Approve &amp; send</button><button class="ghost" data-biz-discard="${esc(d.id)}">Discard</button></div>
+        <p class="muted" data-biz-msg="${esc(d.id)}"></p></div>`;
+      }).join('');
+      box.querySelectorAll('[data-biz-approve]').forEach(b=>b.onclick=async()=>{
+        const msg = box.querySelector(`[data-biz-msg="${b.dataset.bizApprove}"]`);
+        if (!confirm('Send exactly this? This emails real people from your Gmail.')) return;
+        b.disabled = true; if (msg) msg.textContent = 'Sending…';
+        try { const r = await api('/api/business/approve',{method:'POST',body:JSON.stringify({draftId:b.dataset.bizApprove,approved:true})});
+          if (msg) msg.textContent = '✅ ' + r.message; setTimeout(drawDrafts, 2500);
+        } catch(e){ b.disabled=false; if (msg) msg.textContent = '⚠ ' + e.message; }
+      });
+      box.querySelectorAll('[data-biz-discard]').forEach(b=>b.onclick=async()=>{
+        await api('/api/business/discard',{method:'POST',body:JSON.stringify({draftId:b.dataset.bizDiscard})}); drawDrafts();
+      });
+    } catch { box.innerHTML = '<p class="muted">Drafts unavailable right now.</p>'; }
+  };
+  $('#bizAdd').onclick = async () => {
+    const msg = $('#bizTeamMsg');
+    try { const r = await api('/api/business/team',{method:'POST',body:JSON.stringify({name:$('#bizName').value,email:$('#bizEmail').value,role:$('#bizRole').value})});
+      msg.textContent = r.added ? '✅ Employee added.' : 'Already on your team list.';
+      $('#bizName').value=''; $('#bizEmail').value=''; $('#bizRole').value=''; drawTeam();
+    } catch(e){ msg.textContent = '⚠ ' + e.message; }
+  };
+  $('#bizPasteAdd').onclick = async () => {
+    const msg = $('#bizTeamMsg');
+    try { const r = await api('/api/business/team',{method:'POST',body:JSON.stringify({text:$('#bizPaste').value})});
+      msg.textContent = `✅ Added ${r.added} contact(s)` + (r.skipped?.length ? ` · skipped: ${r.skipped.join(', ')}` : '') + '.';
+      $('#bizPaste').value=''; drawTeam();
+    } catch(e){ msg.textContent = '⚠ ' + e.message; }
+  };
+  v.querySelectorAll('[data-biz-tpl]').forEach(b=>b.onclick=()=>{
+    const t = BIZ_TEMPLATES[b.dataset.bizTpl]; if (!t) return;
+    $('#emSubject').value = t.subject; $('#emBody').value = t.body; $('#emSubject').focus();
+  });
+  $('#emAskRipple').onclick = () => { showView('chat'); const inp=$('#input');
+    if (inp){ inp.value='Draft a professional email to my team — ask me what it needs to say, then give me the exact subject and body to paste into the Business panel for approval.'; syncComposer(); inp.focus(); } };
+  $('#mtDraft').onclick = async () => {
+    const when = $('#mtWhen').value;
+    if (!when) { alert('Pick a meeting date and time first.'); return; }
+    try {
+      await api('/api/business/draft',{method:'POST',body:JSON.stringify({
+        kind:'meeting', title:$('#mtTitle').value, startISO:new Date(when).toISOString(),
+        durationMin:Number($('#mtDur').value), tz:(Intl.DateTimeFormat().resolvedOptions().timeZone||'America/New_York'),
+        location:$('#mtWhere').value, agenda:$('#mtAgenda').value, recipients:picked('mt-att','mtExtra') })});
+      drawDrafts(); $('#bizDrafts').scrollIntoView({behavior:'smooth',block:'start'});
+    } catch(e){ alert(e.message); }
+  };
+  $('#emDraft').onclick = async () => {
+    try {
+      await api('/api/business/draft',{method:'POST',body:JSON.stringify({
+        kind:'team_email', subject:$('#emSubject').value, body:$('#emBody').value, recipients:picked('em-att','emExtra') })});
+      drawDrafts(); $('#bizDrafts').scrollIntoView({behavior:'smooth',block:'start'});
+    } catch(e){ alert(e.message); }
+  };
+  await drawTeam(); drawDrafts();
+  if (preset === 'meeting') { const el=$('#mtTitle'); if(el){el.focus(); el.scrollIntoView({block:'center'});} }
+  if (preset && BIZ_TEMPLATES[preset]) { const t=BIZ_TEMPLATES[preset]; $('#emSubject').value=t.subject; $('#emBody').value=t.body; $('#emSubject').scrollIntoView({block:'center'}); }
+  if (preset === 'team') { const el=$('#emSubject'); if(el) el.scrollIntoView({block:'center'}); }
+}
+
 // ---------- Share loop (share1): native share sheet, referral link when
 // available so a friend's Premium purchase credits the sharer (20%, manual
 // payout — see Account > Refer & earn). Falls back to copying the link.
@@ -1212,6 +1352,8 @@ async function signInGoogle() {
 }
 document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-upgrade]')) { closeHistory(); showView('upgrade'); return; }
+  const bizBtn = e.target.closest('[data-biz]');
+  if (bizBtn) { openBusiness(bizBtn.dataset.biz); return; }
   const starter = e.target.closest('[data-starter]');
   if (starter) { $('#input').value = starter.dataset.starter; syncComposer(); send(); return; }
   if (e.target.closest('#welcomeSignin')) { signInGoogle(); return; }
@@ -1329,6 +1471,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   setRipple('idle');
   await Promise.allSettled([loadConvs(), loadFollowups()]);
   if (q.get('view') === 'upgrade') { history.replaceState({}, '', '/'); showView('upgrade'); }
+  if (q.get('view') === 'business') { history.replaceState({}, '', '/'); openBusiness(q.get('preset') || null); }
   // Distribution deep links (?try=plan etc.): allowlisted starter prompts
   // prefilled for review — never auto-sent, so a shared/directory link can
   // never burn a visitor's free message or put words in their mouth.
@@ -1338,6 +1481,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
     groceries: 'Give me a simple 7-day plan to save money on groceries, with a short shopping list',
     explain: 'Explain how AI chatbots work in simple terms, with one everyday example',
     study: 'Quiz me on a topic I choose — ask me the topic and my level first, then ask one question at a time',
+    meeting: 'Help me set up a team meeting — ask me the title, date, time and agenda, then I will schedule it in the Business panel',
+    team: 'Draft a professional email to my team — ask me what it needs to say first',
     write: 'Help me write something — ask me what it is, who it is for, and the tone I want, then draft it',
   };
   // Own-property + string check: ?try=constructor / ?try=__proto__ must be
