@@ -70,10 +70,12 @@ CREATE TABLE IF NOT EXISTS team_contacts (id TEXT PRIMARY KEY, user_id TEXT NOT 
 CREATE TABLE IF NOT EXISTS referral_payouts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'requested', note TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), resolved_at TEXT);
 CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'lead', notes TEXT NOT NULL DEFAULT '', last_contact_at TEXT, next_followup_date TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS business_profile (user_id TEXT PRIMARY KEY, business_name TEXT NOT NULL DEFAULT '', review_link TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS business_agents (user_id TEXT NOT NULL, agent_key TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL DEFAULT 'daily', config TEXT NOT NULL DEFAULT '{}', last_run_at TEXT, next_run_at TEXT, name TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '🤖', description TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'task', is_preset INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, agent_key));
+CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, agent_key TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'manual', checked INTEGER NOT NULL DEFAULT 0, prepared INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', draft_ids TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS business_documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_id TEXT, kind TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', line_items TEXT NOT NULL DEFAULT '[]', total_cents INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', due_date TEXT, notes TEXT NOT NULL DEFAULT '', sent_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
 // referral columns on older DBs
-for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT']]) {
+for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"]]) {
   const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(r=>r.name);
   if (!cols.includes(c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`);
 }
@@ -557,6 +559,229 @@ function businessDraftPreview(kind, payload) {
     summary: `Send this exact email to ${payload.recipients.length} recipient(s): ${payload.recipients.map(r=>r.email).join(', ')}` };
 }
 
+
+// ---------- Background agents (prepare-only; owner approves every send) ----------
+// Agents scan the owner's own business data and PREPARE drafts/tasks.
+// Nothing ever sends from an agent run. On free hosting the server sleeps,
+// so schedules run while it is awake and catch up on the next visit/login;
+// a paid always-on server later makes the same schedules exact.
+const AGENT_DEFS = [
+  { key:'followup', name:'Follow-Up Agent', icon:'🧑', schedule:'daily', desc:'Finds due and overdue customer follow-ups and prepares nudge drafts.' },
+  { key:'invoice', name:'Invoice Agent', icon:'🧾', schedule:'daily', desc:'Finds sent and overdue unpaid invoices and prepares polite payment-chase drafts.' },
+  { key:'review', name:'Review Agent', icon:'⭐', schedule:'daily', desc:'Finds job-done customers with no review request yet and prepares review drafts.' },
+  { key:'content', name:'Content Agent', icon:'📣', schedule:'weekly', desc:'Prepares your week of ready-to-post social captions. Never auto-posts.' },
+  { key:'meeting', name:'Meeting / Team Agent', icon:'📅', schedule:'daily', desc:'Watches upcoming reminders and deadlines and prepares team reminder drafts.' },
+  { key:'outreach', name:'Customer Outreach Agent', icon:'📨', schedule:'daily', desc:'Finds leads who have not been contacted and prepares friendly outreach drafts.' },
+  { key:'image', name:'Image Ideas Agent', icon:'🎨', schedule:'weekly', desc:'Prepares fresh image and post ideas for your business each week.' },
+];
+const AGENT_KEYS = AGENT_DEFS.map(a=>a.key);
+function agentNextRun(schedule, from=new Date()){
+  if(schedule==='manual') return null;
+  const d=new Date(from); d.setDate(d.getDate()+(schedule==='weekly'?7:1)); return d.toISOString();
+}
+function ensureAgents(userId){
+  for(const def of AGENT_DEFS){
+    db.prepare('INSERT OR IGNORE INTO business_agents(user_id,agent_key,enabled,schedule,next_run_at,name,icon,description,purpose,kind,is_preset) VALUES(?,?,1,?,?,?,?,?,?,?,1)')
+      .run(userId,def.key,def.schedule,agentNextRun(def.schedule),def.name,def.icon,def.desc,def.desc,def.key);
+  }
+}
+const AGENT_KINDS=['followup','invoice','review','content','meeting','outreach','image','task'];
+function agentRow(r){
+  let config={}; try{config=JSON.parse(r.config||'{}');}catch{}
+  return {key:r.agent_key,name:r.name||r.agent_key,icon:r.icon||'🤖',desc:r.description||'',description:r.description||'',purpose:r.purpose||'',
+    kind:r.kind||'task',isPreset:!!r.is_preset,enabled:!!r.enabled,schedule:r.schedule,last_run_at:r.last_run_at||null,next_run_at:r.next_run_at||null,config};
+}
+function agentList(userId){
+  ensureAgents(userId);
+  return db.prepare('SELECT * FROM business_agents WHERE user_id=? ORDER BY is_preset DESC, created_at, name COLLATE NOCASE').all(userId).map(agentRow);
+}
+function createAgent(user, input={}){
+  ensureAgents(user.id);
+  const kind=AGENT_KINDS.includes(input.kind)?input.kind:'task';
+  const purpose=String(input.purpose||input.description||'').trim().slice(0,600);
+  const name=cleanHeader(input.name,80)||(purpose?purpose.slice(0,48):'Custom Agent');
+  if(!purpose&&!input.name) return {error:'Tell the agent its job in plain words, like: follow up with leads every day.'};
+  const schedule=['daily','weekly','manual'].includes(input.schedule)?input.schedule:'daily';
+  const key='custom-'+uid().slice(0,12);
+  const icons={followup:'🧑',invoice:'🧾',review:'⭐',content:'📣',meeting:'📅',outreach:'📨',image:'🎨',task:'🤖'};
+  const config=input.config&&typeof input.config==='object'
+    ?{businessName:cleanHeader(input.config.businessName,160),businessType:cleanHeader(input.config.businessType,120),offer:String(input.config.offer||'').trim().slice(0,300)}:{};
+  db.prepare('INSERT INTO business_agents(user_id,agent_key,enabled,schedule,next_run_at,name,icon,description,purpose,kind,is_preset,config) VALUES(?,?,1,?,?,?,?,?,?,?,0,?)')
+    .run(user.id,key,schedule,agentNextRun(schedule),name,cleanHeader(input.icon,8)||icons[kind],purpose||name,purpose||name,kind,JSON.stringify(config));
+  const count=db.prepare('SELECT COUNT(*) n FROM business_agents WHERE user_id=?').get(user.id).n;
+  return {agent:agentList(user.id).find(a=>a.key===key),count,
+    warning:'Heads up: the more sub-agents you have, the more the app will be bogged down and the slower it runs — especially on free hosting. You now have '+count+' agent(s). Turn off or delete ones you do not need.'};
+}
+function inferAgentKind(text){
+  const t=String(text||'').toLowerCase();
+  if(/invoice|payment|unpaid|chase|bill/.test(t)) return 'invoice';
+  if(/review/.test(t)) return 'review';
+  if(/image|photo|picture|visual|graphic/.test(t)) return 'image';
+  if(/social|post|caption|content/.test(t)) return 'content';
+  if(/meeting|team|reminder|deadline|schedule/.test(t)) return 'meeting';
+  if(/outreach|new lead|cold|prospect/.test(t)) return 'outreach';
+  if(/follow.?up|lead|customer|quote/.test(t)) return 'followup';
+  return 'task';
+}
+function pendingDraftKeys(userId){
+  const rows=db.prepare("SELECT kind,payload FROM drafts WHERE user_id=? AND status IN ('pending','sent')").all(userId);
+  const keys=new Set();
+  for(const r of rows){ try{ const p=JSON.parse(r.payload);
+    if(p.customerId) keys.add(r.kind+':c:'+p.customerId);
+    if(p.documentId) keys.add(r.kind+':d:'+p.documentId);
+  }catch{} }
+  return keys;
+}
+function runAgent(user, key, trigger='manual'){
+  ensureAgents(user.id);
+  const row=db.prepare('SELECT * FROM business_agents WHERE user_id=? AND agent_key=?').get(user.id,key);
+  if(!row) throw new Error('Agent not found.');
+  const def={name:row.name||key,schedule:row.schedule};
+  const kind=row.kind||key;
+  const profile=bizProfile(user.id); const seen=pendingDraftKeys(user.id);
+  const draftIds=[]; let checked=0; const notes=[];
+  const cap=10;
+  if(kind==='followup'){
+    const due=customerList(user.id).filter(c=>c.next_followup_date&&c.next_followup_date<=nyDay()&&!['paid','lost'].includes(c.status));
+    checked=due.length;
+    for(const c of due){
+      if(draftIds.length>=cap) break;
+      if(!c.email||!EMAIL_RE.test(c.email)){ notes.push(c.name+' has no email'); continue; }
+      if(seen.has('customer_followup:c:'+c.id)) continue;
+      const subject=c.status==='quoted'?'Following up on your quote':'Just checking in';
+      const body=`Hi ${c.name},\n\n${c.status==='quoted'?'Following up on the quote I sent — happy to answer questions, adjust anything, or get you scheduled if you are ready.':'Just checking in to see if you still need help with '+(c.notes?c.notes.slice(0,200):'your project')+'.'}\n\nNo pressure at all — reply here and I will take care of it.\n\nThanks,\n${user.name||profile.business_name||''}`;
+      draftIds.push(makeEmailDraft(user,'customer_followup',[{name:c.name,email:c.email}],subject,body,{customerId:c.id,agentKey:key}).id);
+    }
+  } else if(kind==='invoice'){
+    const docs=docList(user.id).filter(d=>d.kind==='invoice'&&['sent','overdue'].includes(d.display_status));
+    checked=docs.length;
+    for(const d of docs){
+      if(draftIds.length>=cap) break;
+      const email=cleanHeader(d.customer_email,254).toLowerCase();
+      if(!EMAIL_RE.test(email)){ notes.push(d.number+' has no customer email'); continue; }
+      if(seen.has('payment_chase:d:'+d.id)) continue;
+      const doc=db.prepare('SELECT * FROM business_documents WHERE id=?').get(d.id);
+      const customer=doc.customer_id?db.prepare('SELECT * FROM customers WHERE id=?').get(doc.customer_id):null;
+      draftIds.push(makeEmailDraft(user,'payment_chase',[{name:customer?.name||'',email}],
+        `Friendly reminder: invoice ${doc.number} (${money(doc.total_cents)})`,
+        docEmailBody(doc,customer,profile,user.name||'',true),{customerId:customer?.id||null,documentId:doc.id,agentKey:key}).id);
+    }
+  } else if(kind==='review'){
+    const done=customerList(user.id).filter(c=>c.status==='job_done');
+    checked=done.length;
+    if(done.length&&!/^https?:\/\//i.test(profile.review_link||'')) notes.push('save your review link to enable review drafts');
+    for(const c of done){
+      if(draftIds.length>=cap) break;
+      if(!/^https?:\/\//i.test(profile.review_link||'')) break;
+      if(!c.email||!EMAIL_RE.test(c.email)){ notes.push(c.name+' has no email'); continue; }
+      if(seen.has('review_request:c:'+c.id)) continue;
+      const body=`Hi ${c.name},\n\nThanks for having ${profile.business_name||'us'}. If you were happy with the work, a short review would mean a lot and helps other local customers find us:\n\n${profile.review_link}\n\nAnd if anything was not right, reply here first and I will make it right.\n\nThanks,\n${user.name||profile.business_name||''}`;
+      draftIds.push(makeEmailDraft(user,'review_request',[{name:c.name,email:c.email}],
+        `Thanks for choosing ${profile.business_name||'us'} — would you leave a review?`,body,{customerId:c.id,agentKey:key}).id);
+    }
+  } else if(kind==='content'){
+    let config={}; try{config=JSON.parse(row?.config||'{}');}catch{}
+    const name=cleanHeader(config.businessName||profile.business_name,160);
+    const type=cleanHeader(config.businessType,120), offer=String(config.offer||'').trim().slice(0,300);
+    const recent=db.prepare("SELECT COUNT(*) n FROM drafts WHERE user_id=? AND kind='social_post' AND status='pending' AND created_at>=datetime('now','-7 days')").get(user.id).n;
+    checked=recent;
+    if(!name||!offer) notes.push('add your business name and this week\'s offer in the Agents section');
+    else if(recent>=7) notes.push('this week\'s 7 posts are already drafted');
+    else {
+      const tag='#'+name.replace(/[^A-Za-z0-9]/g,'');
+      const captions=[
+        `This week at ${name}: ${offer}. Message us to get on the schedule. ${tag} #SmallBusiness`,
+        `Before you put it off another week — ${offer} at ${name}. Reply here and we will take care of the rest. ${tag}`,
+        `Local, reliable, and ready when you are. ${name} is offering ${offer} this week. ${tag} #SupportLocal`,
+        `Question for our neighbors: who needs ${type||'help'} done right the first time? ${offer} — ${name}. ${tag}`,
+        `We appreciate every customer who trusts ${name}. This week: ${offer}. Tag someone who needs this. ${tag}`,
+        `Spots fill fast. ${offer} at ${name} — send us a message today to claim yours. ${tag} #BookNow`,
+        `New week, same promise: honest work, fair prices, no runaround. ${offer} at ${name}. ${tag}`];
+      captions.forEach((caption,i)=>{ const id=uid();
+        db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id,user.id,'social_post',JSON.stringify({caption,day:i+1,agentKey:key}));
+        draftIds.push(id); });
+    }
+  } else if(kind==='meeting'){
+    const soon=new Date(Date.now()+48*3600*1000).toISOString();
+    const rems=db.prepare('SELECT * FROM reminders WHERE user_id=? AND done=0 AND remind_at IS NOT NULL AND remind_at<=? ORDER BY remind_at LIMIT 10').all(user.id,soon);
+    const goals=db.prepare("SELECT * FROM goals WHERE user_id=? AND status<>'done' AND due_date IS NOT NULL AND due_date<=date('now','+2 days') ORDER BY due_date LIMIT 10").all(user.id);
+    checked=rems.length+goals.length;
+    const team=teamList(user.id);
+    if(checked&&!team.length) notes.push('add team contacts to prepare reminder drafts');
+    if(checked&&team.length){
+      const lines=[...rems.map(r=>'- '+r.text+(r.remind_at?' ('+r.remind_at+')':'')),...goals.map(g=>'- '+g.title+' (due '+g.due_date+')')];
+      const body=`Hi team,\n\nQuick heads-up on what is coming up:\n\n${lines.join('\n')}\n\nReply here if anything needs to move.\n\nThanks,\n${user.name||profile.business_name||''}`;
+      draftIds.push(makeEmailDraft(user,'team_email',team.slice(0,50).map(t=>({name:t.name,email:t.email})),
+        'Coming up in the next 48 hours',body,{agentKey:key}).id);
+    }
+  } else if(kind==='outreach'){
+    const leads=customerList(user.id).filter(c=>c.status==='lead'&&!c.last_contact_at);
+    checked=leads.length;
+    for(const c of leads){
+      if(draftIds.length>=cap) break;
+      if(!c.email||!EMAIL_RE.test(c.email)){ notes.push(c.name+' has no email'); continue; }
+      if(seen.has('customer_followup:c:'+c.id)) continue;
+      const body=`Hi ${c.name},\n\nI'm ${user.name||'with '+(profile.business_name||'our team')}${profile.business_name?' from '+profile.business_name:''}. ${c.notes?'You mentioned '+c.notes.slice(0,200)+' — ':' '}I wanted to introduce myself and see if we can help. No pressure at all — reply here with any questions, or tell me a good time to talk.\n\nThanks,\n${user.name||profile.business_name||''}`;
+      draftIds.push(makeEmailDraft(user,'customer_followup',[{name:c.name,email:c.email}],
+        profile.business_name?'Hello from '+profile.business_name:'Hello — quick introduction',body,{customerId:c.id,agentKey:key}).id);
+    }
+  } else if(kind==='image'){
+    let config={}; try{config=JSON.parse(row?.config||'{}');}catch{}
+    const name=cleanHeader(config.businessName||profile.business_name,160)||'your business';
+    const offer=String(config.offer||row.purpose||'your work').trim().slice(0,200);
+    checked=7;
+    const ideas=[
+      `Before / after split photo: show the transformation ${name} delivers. Caption angle: ${offer}.`,
+      `Close-up detail shot of hands at work — craftsmanship sells. Pair with a customer quote.`,
+      `Team portrait in front of the shop/truck: real faces build trust faster than logos.`,
+      `Finished-job hero shot at golden hour, wide angle, no text overlay.`,
+      `Tools-of-the-trade flat lay with the ${name} logo card in frame.`,
+      `Customer smiling with the finished result (ask permission first) — review screenshot beside it.`,
+      `Seasonal offer graphic: bold text "${offer}" over a clean job photo.`];
+    ideas.forEach((idea,i)=>{ const id=uid();
+      db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id,user.id,'social_post',JSON.stringify({caption:'🎨 Image idea '+(i+1)+': '+idea,day:i+1,agentKey:key}));
+      draftIds.push(id); });
+  } else { // custom task agent: prepares a task brief for the owner
+    checked=1;
+    const id=uid();
+    db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id,user.id,'agent_task',
+      JSON.stringify({title:def.name,body:'Job: '+(row.purpose||def.name)+'\n\nPrepared by your agent for your review. Nothing has been sent to anyone — use this brief, edit it, or discard it.',agentKey:key}));
+    draftIds.push(id);
+  }
+  const summary=`${def.name} checked ${checked} item(s) and prepared ${draftIds.length} draft(s) for your approval.`+(notes.length?' Note: '+notes.slice(0,3).join('; ')+'.':'')+' Nothing was sent.';
+  const runId=uid();
+  db.prepare('INSERT INTO agent_runs(id,user_id,agent_key,trigger,checked,prepared,summary,draft_ids) VALUES(?,?,?,?,?,?,?,?)')
+    .run(runId,user.id,key,trigger,checked,draftIds.length,summary,JSON.stringify(draftIds));
+  db.prepare('UPDATE business_agents SET last_run_at=datetime(\'now\'), next_run_at=? WHERE user_id=? AND agent_key=?')
+    .run(agentNextRun(row?.schedule||def.schedule),user.id,key);
+  // Keep the activity feed bounded.
+  db.prepare('DELETE FROM agent_runs WHERE user_id=? AND id NOT IN (SELECT id FROM agent_runs WHERE user_id=? ORDER BY created_at DESC LIMIT 100)').run(user.id,user.id);
+  return {id:runId,agentKey:key,agentName:def.name,trigger,checked,prepared:draftIds.length,summary,draftIds};
+}
+function runDueAgents(user){
+  const runs=[];
+  for(const a of agentList(user.id)){
+    if(a.enabled&&a.next_run_at&&a.next_run_at<=new Date().toISOString()){
+      try{ runs.push(runAgent(user,a.key,'catch-up')); }catch(e){ console.error('agent catch-up failed',a.key,e.message); }
+    }
+  }
+  return runs;
+}
+function agentActivity(userId){
+  return db.prepare('SELECT id,agent_key,trigger,checked,prepared,summary,draft_ids,created_at FROM agent_runs WHERE user_id=? ORDER BY created_at DESC LIMIT 20').all(userId)
+    .map(r=>({...r,agentName:(db.prepare('SELECT name FROM business_agents WHERE user_id=? AND agent_key=?').get(userId,r.agent_key)||{}).name||r.agent_key,draftIds:JSON.parse(r.draft_ids||'[]')}));
+}
+// While the server is awake, run due agents for everyone (bounded).
+setInterval(()=>{
+  try{
+    const due=db.prepare("SELECT DISTINCT user_id FROM business_agents WHERE enabled=1 AND next_run_at IS NOT NULL AND next_run_at<=? LIMIT 50").all(new Date().toISOString());
+    for(const {user_id} of due){
+      const u=db.prepare('SELECT * FROM users WHERE id=?').get(user_id);
+      if(u) runDueAgents(u);
+    }
+  }catch(e){ console.error('agent scheduler tick failed',e.message); }
+},15*60*1000).unref?.();
+
 // ---------- static ----------
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
@@ -663,6 +888,8 @@ async function handleChat(req, res, user) {
     sysParts.push('Business tools: this account ' + (team.length ? `has a team list of ${team.length} employee contact(s): ${team.map(t=>t.name?t.name+' <'+t.email+'>':t.email).join(', ')}.` : 'has no team contacts saved yet (they add employees in the Business panel).') + ' When the user wants to email their team/employees, schedule a meeting/appointment, send an announcement or a follow-up, help them draft the exact subject/body or meeting title/agenda, then tell them to open the Business panel (briefcase button / starters) to pick recipients, review the exact draft, and tap Approve — that is what actually sends the email or creates the calendar event with invites through their Google account. Never claim you sent an email or created an event from chat; chat alone cannot send.');
     const due=customerList(user.id).filter(c=>c.next_followup_date&&c.next_followup_date<=nyDay());
     const docs=docList(user.id).filter(d=>['sent','overdue'].includes(d.display_status));
+    const agentDrafts=db.prepare("SELECT COUNT(*) n FROM drafts WHERE user_id=? AND status='pending' AND payload LIKE '%\"agentKey\"%'").get(user.id).n;
+    if(agentDrafts) sysParts.push('Background agents have prepared '+agentDrafts+' draft(s) waiting for the owner\'s approval in the Business panel Agents section. Mention them when relevant; never claim an agent sent anything — agents only prepare drafts.');
     if(due.length||docs.length) sysParts.push('Business money tools: '+(due.length?due.length+' customer follow-up(s) due: '+due.slice(0,8).map(c=>c.name+' ('+c.status+')').join(', ')+'. ':'')+(docs.length?'Open quotes/invoices: '+docs.slice(0,8).map(d=>d.number+' '+d.total+' '+d.display_status).join(', ')+'. ':'')+'When asked, draft exact follow-up, quote, invoice, payment-chase, review-request, or social-post wording and direct the user to the Business panel to review and approve. Never claim anything was sent from chat.');
   } catch {}
   if (sources.length) sysParts.push('Web sources (cite them as Sources with real URLs, do not invent links):\n' + sources.map(s => `- ${s.title}: ${s.url}`).join('\n'));
@@ -672,6 +899,21 @@ async function handleChat(req, res, user) {
   db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(), convId, 'user', text, modelKey);
   db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(nowISO(), convId);
 
+  // Ripple can create sub-agents on request: "make me an agent that ..."
+  const agentAsk=text.match(/\b(?:make|create|add|build|set up)\b[^.?!]{0,40}\b(?:sub[- ]?)?agent\b\s*(?:that|who|to|for)?\s*(.*)/i);
+  if(agentAsk){
+    const purpose=(agentAsk[1]||'').replace(/^(that|who|to|for)\s+/i,'').trim().slice(0,600);
+    const out=purpose?createAgent(user,{purpose,kind:inferAgentKind(purpose),schedule:/weekly|every week/i.test(text)?'weekly':'daily'}):{error:'Tell me the job, like: make me an agent that follows up with leads every day.'};
+    const reply=out.error?out.error:('Done — I created your "'+out.agent.name+'" sub-agent ('+out.agent.schedule+'). Its job: '+out.agent.purpose+'\n\nIt only prepares drafts/tasks for your approval in the Business panel — nothing sends on its own. You can run it now, toggle it, or delete it there. You can ask me for as many agents as you need, with one honest warning: '+out.warning);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
+    const send2=(ev,data)=>res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+    send2('token',{token:reply});
+    db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(),convId,'assistant',reply,modelKey);
+    db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(user.id,day);
+    chatInFlight.delete(user.id);
+    send2('done',{conversationId:convId,model:MODELS[modelKey].label,modelKey,mode:modeKey,modeLabel:mode.label,sources:[],success:true,throttled:false,remaining:user.premium?null:Math.max(0,FREE_PER_DAY-(used+1))});
+    return res.end();
+  }
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
   const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
   let full = '', ok = false;
@@ -1083,7 +1325,7 @@ const server = http.createServer(async (req, res) => {
           goals: db.prepare('SELECT type,title,status,due_date,notes,created_at FROM goals WHERE user_id=? ORDER BY created_at DESC').all(user.id),
           reminders: db.prepare('SELECT text,remind_at,done,created_at FROM reminders WHERE user_id=? ORDER BY created_at DESC').all(user.id),
           savedLinks: db.prepare('SELECT title,url,created_at FROM saved_links WHERE user_id=? ORDER BY created_at DESC').all(user.id),
-          teamContacts: teamList(user.id), customers: customerList(user.id), businessProfile: bizProfile(user.id), businessDocuments: docList(user.id),
+          teamContacts: teamList(user.id), customers: customerList(user.id), businessProfile: bizProfile(user.id), businessDocuments: docList(user.id), agents: agentList(user.id), agentActivity: agentActivity(user.id),
         });
       }
       // Honest-feedback poll (3 questions, anonymous, no signup).
@@ -1321,6 +1563,51 @@ const server = http.createServer(async (req, res) => {
         const subject=chase?`Friendly reminder: invoice ${doc.number} (${money(doc.total_cents)})`:`${doc.kind==='quote'?'Your quote':'Invoice'} ${doc.number} — ${money(doc.total_cents)}${profile.business_name?' from '+profile.business_name:''}`;
         const d=makeEmailDraft(user,chase?'payment_chase':doc.kind,[{name:customer?.name||'',email}],subject,docEmailBody(doc,customer,profile,user.name||'',chase),{customerId:customer?.id||null,documentId:doc.id});
         return sendJSON(res,200,{ok:true,draftId:d.id,preview:d.preview,message:'Draft ready. Nothing has been sent — approve the exact draft to send.'});
+      }
+      // ---- Background agents: prepare-only, owner approves every send ----
+      if (method === 'GET' && p === '/api/business/agents') {
+        const catchUp = runDueAgents(user);
+        const agents=agentList(user.id);
+        const tasks=db.prepare("SELECT id,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind='agent_task' ORDER BY created_at DESC LIMIT 20").all(user.id)
+          .map(r=>({id:r.id,created_at:r.created_at,...JSON.parse(r.payload)}));
+        return sendJSON(res,200,{agents,activity:agentActivity(user.id),catchUp,tasks,count:agents.length,
+          warning:agents.length>=8?'⚠ You have '+agents.length+' sub-agents. The more sub-agents you have, the more the app will be bogged down and the slower it runs — especially on free hosting. Turn off or delete ones you do not need.':null,
+          honesty:'Agents only prepare drafts — nothing sends without your approval of the exact draft. On current free hosting the server sleeps when idle, so scheduled agents run while it is awake and catch up on your next visit; they are not guaranteed 24/7 yet.'});
+      }
+      if (method === 'PATCH' && seg[1]==='business' && seg[2]==='agents' && seg[3]) {
+        const key=seg[3]; ensureAgents(user.id); if(!db.prepare('SELECT 1 FROM business_agents WHERE user_id=? AND agent_key=?').get(user.id,key)) return sendJSON(res,404,{error:'Agent not found.'});
+        ensureAgents(user.id); const b=await readBody(req);
+        const row=db.prepare('SELECT * FROM business_agents WHERE user_id=? AND agent_key=?').get(user.id,key);
+        const enabled=b.enabled!==undefined?(b.enabled?1:0):row.enabled;
+        const schedule=['daily','weekly','manual'].includes(b.schedule)?b.schedule:row.schedule;
+        let config={}; try{config=JSON.parse(row.config||'{}');}catch{}
+        if(b.config&&typeof b.config==='object'){
+          config={businessName:cleanHeader(b.config.businessName,160),businessType:cleanHeader(b.config.businessType,120),offer:String(b.config.offer||'').trim().slice(0,300)};
+        }
+        const next=schedule!==row.schedule?agentNextRun(schedule):row.next_run_at;
+        db.prepare('UPDATE business_agents SET enabled=?,schedule=?,config=?,next_run_at=? WHERE user_id=? AND agent_key=?')
+          .run(enabled,schedule,JSON.stringify(config),next,user.id,key);
+        return sendJSON(res,200,{ok:true,agents:agentList(user.id)});
+      }
+      if (method === 'POST' && p === '/api/business/agents') {
+        const b=await readBody(req);
+        const out=createAgent(user,b);
+        if(out.error) return sendJSON(res,400,{error:out.error});
+        return sendJSON(res,200,{ok:true,agent:out.agent,count:out.count,warning:out.warning,agents:agentList(user.id),
+          message:'Agent created. It only prepares drafts/tasks for your approval — nothing sends on its own.'});
+      }
+      if (method === 'DELETE' && seg[1]==='business' && seg[2]==='agents' && seg[3]) {
+        db.prepare('DELETE FROM business_agents WHERE user_id=? AND agent_key=?').run(user.id,seg[3]);
+        return sendJSON(res,200,{ok:true,agents:agentList(user.id)});
+      }
+      if (method === 'POST' && p === '/api/business/agents/run') {
+        const b=await readBody(req);
+        const all=agentList(user.id);
+        const keys=b.agentKey==='all'?all.filter(a=>a.enabled).map(a=>a.key):[b.agentKey];
+        if(!keys.length||keys.some(k=>!all.find(a=>a.key===k))) return sendJSON(res,400,{error:'Pick an agent to run.'});
+        const runs=keys.map(k=>runAgent(user,k,'manual'));
+        return sendJSON(res,200,{ok:true,runs,agents:agentList(user.id),activity:agentActivity(user.id),
+          message:'Agents finished. Drafts are waiting for your approval below — nothing was sent.'});
       }
       if (method === 'GET' && p === '/api/business/social') {
         const rows=db.prepare("SELECT id,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind='social_post' ORDER BY created_at DESC LIMIT 30").all(user.id);
@@ -1623,7 +1910,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM goals WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reminders WHERE user_id=?').run(id);
         db.prepare('DELETE FROM saved_links WHERE user_id=?').run(id);
-        db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(id); db.prepare('DELETE FROM customers WHERE user_id=?').run(id); db.prepare('DELETE FROM business_documents WHERE user_id=?').run(id); db.prepare('DELETE FROM business_profile WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(id); db.prepare('DELETE FROM customers WHERE user_id=?').run(id); db.prepare('DELETE FROM business_documents WHERE user_id=?').run(id); db.prepare('DELETE FROM business_profile WHERE user_id=?').run(id); db.prepare('DELETE FROM business_agents WHERE user_id=?').run(id); db.prepare('DELETE FROM agent_runs WHERE user_id=?').run(id);
         db.prepare('DELETE FROM tokens WHERE user_id=?').run(id);
         db.prepare('DELETE FROM reports WHERE user_id=?').run(id);
         db.prepare('DELETE FROM drafts WHERE user_id=?').run(id);

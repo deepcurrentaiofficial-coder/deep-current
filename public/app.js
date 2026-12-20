@@ -1216,6 +1216,16 @@ async function renderBusiness(v){
     : '⚠ <b>Connect Google to send.</b> You can build your team list and drafts now, but sending needs your Gmail + Calendar. <div class="row" style="margin-top:8px"><button id="bizSignin">Sign in with Google</button></div>'}</div>
 
   <div class="panel" style="margin:10px 0"><h3>💰 Money first — due today</h3><div id="bizDue"><p class="muted">Loading customers, quotes and invoices…</p></div></div>
+  <div class="panel" style="margin:10px 0"><h3>🤖 Background agents — work prepared while you work</h3>
+  <p class="muted">Ripple is your main agent — ask it in chat to <b>create as many sub-agents as your business needs</b> ("make me an agent that chases unpaid invoices"), or build them here. There is <b>no cap</b> on how many you can make. Agents check your business on a schedule and <b>prepare drafts/tasks for your approval</b>; nothing ever sends without you approving the exact draft. ⚠ <b>The more sub-agents you have, the more the app will be bogged down and the slower it runs</b>, especially on free hosting — turn off or delete ones you do not need. On current free hosting the server sleeps when idle, so agents run while it is awake and catch up on your next visit — not guaranteed 24/7 yet.</p>
+  <div class="row"><input id="agName" placeholder="New agent name (e.g. Weekend Outreach)"><input id="agPurpose" placeholder="Its job in plain words (e.g. follow up with new leads)"></div>
+  <div class="row" style="margin-top:6px"><select id="agKind" style="width:auto"><option value="task">Prepares: tasks/ideas</option><option value="followup">Prepares: follow-up drafts</option><option value="outreach">Prepares: outreach drafts</option><option value="invoice">Prepares: payment-chase drafts</option><option value="review">Prepares: review drafts</option><option value="content">Prepares: social posts</option><option value="image">Prepares: image ideas</option><option value="meeting">Prepares: team reminders</option></select>
+  <select id="agSched" style="width:auto"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="manual">Manual only</option></select>
+  <button id="agCreate">Create agent</button></div>
+  <p class="muted">⚠ Creating agents is unlimited, but each one adds work: the more sub-agents you have, the more the app will be bogged down and the slower it runs.</p>
+  <div class="row"><input id="agType" placeholder="Business type for Content Agent (e.g. auto detailing)"><input id="agOffer" placeholder="This week's offer for Content Agent"><button id="agRunAll">▶ Run all agents</button></div>
+  <p class="muted" id="agMsg"></p><div id="bizAgents"><p class="muted">Loading agents…</p></div>
+  <h4>Agent activity</h4><div id="bizAgentFeed"><p class="muted">Loading…</p></div></div>
   <h3>🧑‍🤝‍🧑 Customers &amp; leads — follow-up that never forgets</h3>
   <div id="bizCustomers"><p class="muted">Loading…</p></div>
   <div class="row"><input id="cuName" placeholder="Customer name"><input id="cuEmail" placeholder="customer@email.com" inputmode="email"><input id="cuPhone" placeholder="Phone (optional)"></div>
@@ -1377,7 +1387,44 @@ async function renderBusiness(v){
   $('#docAdd').onclick=async()=>{const m=$('#docMsg');try{const r=await api('/api/business/documents',{method:'POST',body:JSON.stringify({kind:$('#docKind').value,customerId:$('#docCustomer').value||null,title:$('#docTitle').value,dueDate:$('#docDue').value,lineItemsText:$('#docItems').value})});m.textContent=`✅ ${r.document.number} created — ${moneyFmt(r.document.total_cents)}. Tap Email draft on its row when ready.`;drawMoney();}catch(e){m.textContent='⚠ '+e.message;}};
   $('#profSave').onclick=async()=>{try{await api('/api/business/profile',{method:'POST',body:JSON.stringify({businessName:$('#profName').value,reviewLink:$('#profReview').value})});$('#profMsg').textContent='Saved ✓';}catch(e){$('#profMsg').textContent=e.message;}};
   $('#socGen').onclick=async()=>{try{await api('/api/business/profile',{method:'POST',body:JSON.stringify({businessName:$('#profName').value,reviewLink:$('#profReview').value})});await api('/api/business/social',{method:'POST',body:JSON.stringify({businessName:$('#profName').value,businessType:$('#socType').value,offer:$('#socOffer').value})});drawSocial();}catch(e){alert(e.message);}};
-  await drawTeam(); drawDrafts(); drawMoney(); drawSocial();
+    const drawAgents = async () => {
+    const box=$('#bizAgents'); if(!box) return;
+    try{
+      const r=await api('/api/business/agents');
+      const content=(r.agents||[]).find(a=>a.key==='content');
+      if(content?.config){ $('#agType').value=content.config.businessType||''; $('#agOffer').value=content.config.offer||''; }
+      box.innerHTML=(r.warning?`<p class="muted"><b>${esc(r.warning)}</b></p>`:'')+`<p class="muted">You have <b>${r.count||(r.agents||[]).length}</b> sub-agent(s). No cap — but more agents means a slower app.</p>`+(r.catchUp?.length?`<p class="muted">⏰ Catch-up: ${r.catchUp.length} scheduled agent(s) ran on this visit and prepared ${r.catchUp.reduce((a,x)=>a+x.prepared,0)} draft(s).</p>`:'')
+        +(r.agents||[]).map(a=>`<div class="panel" style="margin:6px 0"><div class="row ws-item"><span>${a.icon} <b>${esc(a.name)}</b> <span class="muted">${esc(a.desc)}</span><br><span class="muted">${a.enabled?'On':'Off'} · ${esc(a.schedule)}${a.last_run_at?' · last ran '+esc(a.last_run_at)+' UTC':''}${a.next_run_at&&a.schedule!=='manual'?' · next '+esc(a.next_run_at.slice(0,16).replace('T',' '))+' UTC':''}</span></span>
+        <span class="row"><label class="muted"><input type="checkbox" data-ag-toggle="${esc(a.key)}" ${a.enabled?'checked':''} style="width:auto"> On</label>
+        <select data-ag-sched="${esc(a.key)}" style="width:auto">${['daily','weekly','manual'].map(x=>`<option value="${x}" ${a.schedule===x?'selected':''}>${x}</option>`).join('')}</select>
+        <button class="ghost" data-ag-run="${esc(a.key)}">Run now</button><button class="ghost" data-ag-del="${esc(a.key)}">Delete</button></span></div></div>`).join('')
+        +`<p class="muted">${esc(r.honesty||'')}</p>`;
+      $('#bizAgentFeed').innerHTML=(r.activity||[]).length
+        ? r.activity.map(x=>`<div class="row ws-item"><span>🤖 ${esc(x.summary)}<br><span class="muted">${esc(x.created_at)} UTC · ${esc(x.trigger)} · checked ${x.checked} · prepared ${x.prepared}</span></span></div>`).join('')
+        : '<p class="muted">No agent runs yet. Tap Run all agents and your first prepared drafts will appear below.</p>';
+      box.querySelectorAll('[data-ag-del]').forEach(el=>el.onclick=async()=>{if(confirm('Delete this agent? Its prepared drafts stay.')){await api('/api/business/agents/'+el.dataset.agDel,{method:'DELETE'});drawAgents();}});
+      box.querySelectorAll('[data-ag-toggle]').forEach(el=>el.onchange=async()=>{await api('/api/business/agents/'+el.dataset.agToggle,{method:'PATCH',body:JSON.stringify({enabled:el.checked})});drawAgents();});
+      box.querySelectorAll('[data-ag-sched]').forEach(el=>el.onchange=async()=>{await api('/api/business/agents/'+el.dataset.agSched,{method:'PATCH',body:JSON.stringify({schedule:el.value})});drawAgents();});
+      box.querySelectorAll('[data-ag-run]').forEach(el=>el.onclick=async()=>{el.disabled=true;el.textContent='Running…';
+        try{await saveContentConfig(); const rr=await api('/api/business/agents/run',{method:'POST',body:JSON.stringify({agentKey:el.dataset.agRun})});
+          $('#agMsg').textContent='✅ '+rr.runs.map(x=>x.summary).join(' ');
+        }catch(e){$('#agMsg').textContent='⚠ '+e.message;}
+        drawAgents(); drawDrafts(); drawSocial();});
+    }catch{ box.innerHTML='<p class="muted">Agents unavailable right now.</p>'; }
+  };
+  const saveContentConfig=async()=>{
+    const offer=$('#agOffer')?.value?.trim(); if(!offer) return;
+    await api('/api/business/agents/content',{method:'PATCH',body:JSON.stringify({config:{businessName:$('#profName').value,businessType:$('#agType').value,offer}})});
+  };
+  $('#agCreate').onclick=async()=>{try{const rr=await api('/api/business/agents',{method:'POST',body:JSON.stringify({name:$('#agName').value,purpose:$('#agPurpose').value,kind:$('#agKind').value,schedule:$('#agSched').value,config:{businessName:$('#profName').value,businessType:$('#agType').value,offer:$('#agOffer').value}})});
+      $('#agMsg').textContent='✅ '+rr.message+' '+rr.warning; $('#agName').value=''; $('#agPurpose').value='';
+    }catch(e){$('#agMsg').textContent='⚠ '+e.message;} drawAgents();};
+  $('#agRunAll').onclick=async()=>{const b=$('#agRunAll');b.disabled=true;b.textContent='Agents running…';
+    try{await saveContentConfig(); const rr=await api('/api/business/agents/run',{method:'POST',body:JSON.stringify({agentKey:'all'})});
+      $('#agMsg').textContent='✅ '+rr.message+' Prepared '+rr.runs.reduce((a,x)=>a+x.prepared,0)+' draft(s).';
+    }catch(e){$('#agMsg').textContent='⚠ '+e.message;}
+    b.disabled=false;b.textContent='▶ Run all agents'; drawAgents(); drawDrafts(); drawSocial();};
+  await drawTeam(); drawDrafts(); drawMoney(); drawSocial(); drawAgents();
   if (preset === 'meeting') { const el=$('#mtTitle'); if(el){el.focus(); el.scrollIntoView({block:'center'});} }
   if (preset && BIZ_TEMPLATES[preset]) { const t=BIZ_TEMPLATES[preset]; $('#emSubject').value=t.subject; $('#emBody').value=t.body; $('#emSubject').scrollIntoView({block:'center'}); }
   if (preset === 'team') { const el=$('#emSubject'); if(el) el.scrollIntoView({block:'center'}); }
