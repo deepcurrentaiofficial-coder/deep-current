@@ -610,7 +610,7 @@ function createAgent(user, input={}){
     .run(user.id,key,schedule,agentNextRun(schedule),name,cleanHeader(input.icon,8)||icons[kind],purpose||name,purpose||name,kind,JSON.stringify(config));
   const count=db.prepare('SELECT COUNT(*) n FROM business_agents WHERE user_id=?').get(user.id).n;
   return {agent:agentList(user.id).find(a=>a.key===key),count,
-    warning:'Heads up: the more sub-agents you have, the more the app will be bogged down and the slower it runs — especially on free hosting. You now have '+count+' agent(s). Turn off or delete ones you do not need.'};
+    warning:'Create as many agents as your business needs. The more agents working at once, the busier things get behind the scenes, and Premium gets priority speed. You now have '+count+' agent(s).'};
 }
 function inferAgentKind(text){
   const t=String(text||'').toLowerCase();
@@ -774,7 +774,7 @@ function agentActivity(userId){
 // While the server is awake, run due agents for everyone (bounded).
 setInterval(()=>{
   try{
-    const due=db.prepare("SELECT DISTINCT user_id FROM business_agents WHERE enabled=1 AND next_run_at IS NOT NULL AND next_run_at<=? LIMIT 50").all(new Date().toISOString());
+    const due=db.prepare("SELECT DISTINCT ba.user_id FROM business_agents ba JOIN users u ON u.id=ba.user_id WHERE ba.enabled=1 AND ba.next_run_at IS NOT NULL AND ba.next_run_at<=? ORDER BY u.premium DESC LIMIT 50").all(new Date().toISOString());
     for(const {user_id} of due){
       const u=db.prepare('SELECT * FROM users WHERE id=?').get(user_id);
       if(u) runDueAgents(u);
@@ -904,7 +904,7 @@ async function handleChat(req, res, user) {
   if(agentAsk){
     const purpose=(agentAsk[1]||'').replace(/^(that|who|to|for)\s+/i,'').trim().slice(0,600);
     const out=purpose?createAgent(user,{purpose,kind:inferAgentKind(purpose),schedule:/weekly|every week/i.test(text)?'weekly':'daily'}):{error:'Tell me the job, like: make me an agent that follows up with leads every day.'};
-    const reply=out.error?out.error:('Done — I created your "'+out.agent.name+'" sub-agent ('+out.agent.schedule+'). Its job: '+out.agent.purpose+'\n\nIt only prepares drafts/tasks for your approval in the Business panel — nothing sends on its own. You can run it now, toggle it, or delete it there. You can ask me for as many agents as you need, with one honest warning: '+out.warning);
+    const reply=out.error?out.error:('Done — I created your "'+out.agent.name+'" sub-agent ('+out.agent.schedule+'). Its job: '+out.agent.purpose+'\n\nIt only prepares drafts/tasks for your approval in the Business panel — nothing sends on its own. You can run it now, toggle it, or delete it there. You can ask me for as many agents as you need. '+out.warning);
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
     const send2=(ev,data)=>res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
     send2('token',{token:reply});
@@ -1571,7 +1571,7 @@ const server = http.createServer(async (req, res) => {
         const tasks=db.prepare("SELECT id,payload,created_at FROM drafts WHERE user_id=? AND status='pending' AND kind='agent_task' ORDER BY created_at DESC LIMIT 20").all(user.id)
           .map(r=>({id:r.id,created_at:r.created_at,...JSON.parse(r.payload)}));
         return sendJSON(res,200,{agents,activity:agentActivity(user.id),catchUp,tasks,count:agents.length,
-          warning:agents.length>=8?'⚠ You have '+agents.length+' sub-agents. The more sub-agents you have, the more the app will be bogged down and the slower it runs — especially on free hosting. Turn off or delete ones you do not need.':null,
+          warning:agents.length>=8?'You have '+agents.length+' sub-agents working for you. Create as many agents as your business needs. The more agents working at once, the busier things get behind the scenes, and Premium gets priority speed.':null,
           honesty:'Agents only prepare drafts — nothing sends without your approval of the exact draft. On current free hosting the server sleeps when idle, so scheduled agents run while it is awake and catch up on your next visit; they are not guaranteed 24/7 yet.'});
       }
       if (method === 'PATCH' && seg[1]==='business' && seg[2]==='agents' && seg[3]) {
