@@ -1110,7 +1110,16 @@ function renderUpgrade(v) {
     <p>Premium replaces the daily cap with a big weekly allowance: <b>1,500 work credits a week</b> — about 214 messages a day, every day, or a whole week of heavy work in a few big days. 1 credit = 1 chat message or 1 background-agent run. The first 1,000 credits run on any preset; the next 500 continue on Fast GPT-OSS 20B. Credits reset Monday midnight Eastern. ${a.premium ? '<span class="tag">Premium active</span> ' + premiumUsageText(a) + '.' : 'Free plan: 15 messages/day.'}</p>
     <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>1,500 credits/week and no daily cap</b> — weeks of work, resetting every Monday</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
     ${a.googleLinked ? '' : '<p class="muted"><b>Sign in with Google first</b> so Premium stays tied to your account (not just this browser), then pay below with the same email.</p><div class="row"><button id="upgradeSignin">Sign in with Google</button></div>' }
-    <h3>Choose how to pay — same Premium either way</h3>
+    <h3>Choose your current</h3>
+    <p class="muted">Get even more weekly work credits to keep handing off everyday tasks, from sorting emails to running your business follow-ups. 1 credit = 1 chat message or 1 background-agent run. Credits reset Monday midnight Eastern.</p>
+    <div class="paywall">
+      <div class="plan"><b>Free</b><p class="muted">$0/month<br>15 messages/day<br>Standard speed<br>All five GPT-OSS presets</p></div>
+      <div class="plan featured"><span class="tag">Start here</span><br><b>Premium</b><p class="muted">$4.99/month · $49.99/year<br><b>1,500 weekly work credits</b><br>First 1,000 on any preset, then Fast GPT-OSS 20B<br>Priority speed</p></div>
+      <div class="plan"><b>Surge</b><p class="muted">$14.99/month · $149.99/year<br><b>4,500 weekly work credits</b><br>First 3,375 on any preset, then Fast GPT-OSS 20B<br>Higher priority speed</p><button disabled>Checkout opening soon</button></div>
+      <div class="plan"><b>High Tide</b><p class="muted">$39.99/month · $399.99/year<br><b>13,500 weekly work credits</b><br>First 10,125 on any preset, then Fast GPT-OSS 20B<br>Highest priority speed</p><button disabled>Checkout opening soon</button></div>
+    </div>
+    <p class="muted">Phone calls and video generation are planned for Deep Current and are <b>not included in any tier today</b> — when they launch, higher tiers will get the larger allowances. Subscriptions renew until cancelled. One-time payments are not lifetime plans.</p>
+    <h3>Choose how to pay for Premium — same Premium either way</h3>
     <p class="muted">Every option below replaces the 15/day limit with the 1,500-credit weekly allowance. The only difference is how you pay: a subscription renews until you cancel; a one-time payment never auto-renews, so there is nothing to cancel. Not sure? Start with $4.99 — monthly if you want it to continue on its own, once if you do not.</p>
     <div class="paywall">
       <div class="plan featured"><span class="tag">Start here</span><br><b>$4.99 / month</b><p class="muted">About 16¢ a day. Monthly subscription — renews monthly until cancelled. Cancel anytime in Stripe; Premium stays on until the end of the paid month.</p><a href="${link(STRIPE_LINKS.monthly)}" target="_blank" rel="noopener">Subscribe — $4.99/mo</a></div>

@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS bridge_audit (id TEXT PRIMARY KEY, user_id TEXT, clie
 CREATE TABLE IF NOT EXISTS business_documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_id TEXT, kind TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', line_items TEXT NOT NULL DEFAULT '[]', total_cents INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', due_date TEXT, notes TEXT NOT NULL DEFAULT '', sent_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
 // referral columns on older DBs
-for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"],['oauth_clients','reg_token_hash','TEXT'],['oauth_states','return_to','TEXT']]) {
+for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"],['oauth_clients','reg_token_hash','TEXT'],['oauth_states','return_to','TEXT'],['users','tier',"TEXT NOT NULL DEFAULT 'free'"]]) {
   const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(r=>r.name);
   if (!cols.includes(c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`);
 }
@@ -305,17 +305,37 @@ const FREE_PER_DAY = 15;
 // for normal use while stopping runaway/automated abuse. Free stays 15/day.
 const PREMIUM_WEEKLY_CREDITS = 1500;
 const PREMIUM_FULL_MODEL_CREDITS = 1000;
+// Tier ladder (Don, Dec 20 2026): Muse-style structure, original names.
+// Surge/High Tide checkout links are not created yet (Stripe step pending),
+// so they are shown as opening soon and cannot be bought until links exist;
+// the server already honors the tiers if granted/paid. Phone calls and
+// video generation are planned, NOT included in any tier today.
+const TIERS = {
+  free:      { key:'free', name:'Free', monthlyCents:0, yearlyCents:0, weeklyCredits:0, fullModelCredits:0, rank:0, priority:'Standard speed', checkoutLive:true },
+  premium:   { key:'premium', name:'Premium', monthlyCents:499, yearlyCents:4999, weeklyCredits:1500, fullModelCredits:1000, rank:1, priority:'Priority speed', checkoutLive:true },
+  surge:     { key:'surge', name:'Surge', monthlyCents:1499, yearlyCents:14999, weeklyCredits:4500, fullModelCredits:3375, rank:2, priority:'Higher priority speed', checkoutLive:false },
+  high_tide: { key:'high_tide', name:'High Tide', monthlyCents:3999, yearlyCents:39999, weeklyCredits:13500, fullModelCredits:10125, rank:3, priority:'Highest priority speed', checkoutLive:false },
+};
+const TIER_BY_AMOUNT = { 499:'premium', 4999:'premium', 1499:'surge', 14999:'surge', 3999:'high_tide', 39999:'high_tide' };
+function tierOf(user) {
+  if (!user || !user.premium) return TIERS.free;
+  return TIERS[user.tier] && user.tier !== 'free' ? TIERS[user.tier] : TIERS.premium;
+}
 function allowanceFor(user) {
   const { today, weekStart, resetsOn } = nyWeek();
   const usedToday = (db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, today) || {}).count || 0;
   const usedThisWeek = (db.prepare('SELECT COALESCE(SUM(count),0) AS n FROM usage WHERE user_id=? AND day>=? AND day<=?').get(user.id, weekStart, today) || {}).n || 0;
+  const tier = tierOf(user);
+  const weekly = tier.weeklyCredits || PREMIUM_WEEKLY_CREDITS;
+  const full = tier.fullModelCredits || PREMIUM_FULL_MODEL_CREDITS;
   return {
-    premium: !!user.premium, freePerDay: FREE_PER_DAY, usedToday,
-    weeklyCredits: PREMIUM_WEEKLY_CREDITS, fullModelCredits: PREMIUM_FULL_MODEL_CREDITS,
-    usedThisWeek, remainingThisWeek: Math.max(0, PREMIUM_WEEKLY_CREDITS - usedThisWeek),
+    premium: !!user.premium, tier: tier.key, tierName: tier.name, priority: tier.priority,
+    freePerDay: FREE_PER_DAY, usedToday,
+    weeklyCredits: weekly, fullModelCredits: full,
+    usedThisWeek, remainingThisWeek: Math.max(0, weekly - usedThisWeek),
     weekStart, resetsOn, resetLabel: 'Monday midnight Eastern',
-    fastContinuation: !!user.premium && usedThisWeek >= PREMIUM_FULL_MODEL_CREDITS && usedThisWeek < PREMIUM_WEEKLY_CREDITS,
-    exhausted: !!user.premium && usedThisWeek >= PREMIUM_WEEKLY_CREDITS,
+    fastContinuation: !!user.premium && usedThisWeek >= full && usedThisWeek < weekly,
+    exhausted: !!user.premium && usedThisWeek >= weekly,
   };
 }
 function countUsage(userId, day) {
@@ -696,7 +716,7 @@ function runAgent(user, key, trigger='manual'){
   if (user.premium && allowanceFor(user).exhausted) {
     return { id: null, agentKey: key, agentName: row.name || key, trigger, checked: 0, prepared: 0,
       skipped: 'weekly-allowance',
-      summary: 'Weekly Premium allowance used up (' + PREMIUM_WEEKLY_CREDITS + ' credits). Agent runs resume at the Monday midnight Eastern reset. Drafts already prepared can still be approved.',
+      summary: 'Weekly allowance used up (' + allowanceFor(user).weeklyCredits + ' credits). Agent runs resume at the Monday midnight Eastern reset. Drafts already prepared can still be approved.',
       draftIds: [] };
   }
   const def={name:row.name||key,schedule:row.schedule};
@@ -838,7 +858,7 @@ function agentActivity(userId){
 // While the server is awake, run due agents for everyone (bounded).
 setInterval(()=>{
   try{
-    const due=db.prepare("SELECT DISTINCT ba.user_id FROM business_agents ba JOIN users u ON u.id=ba.user_id WHERE ba.enabled=1 AND ba.next_run_at IS NOT NULL AND ba.next_run_at<=? ORDER BY u.premium DESC LIMIT 50").all(new Date().toISOString());
+    const due=db.prepare("SELECT DISTINCT ba.user_id FROM business_agents ba JOIN users u ON u.id=ba.user_id WHERE ba.enabled=1 AND ba.next_run_at IS NOT NULL AND ba.next_run_at<=? ORDER BY CASE u.tier WHEN 'high_tide' THEN 3 WHEN 'surge' THEN 2 WHEN 'premium' THEN 1 ELSE u.premium END DESC LIMIT 50").all(new Date().toISOString());
     for(const {user_id} of due){
       const u=db.prepare('SELECT * FROM users WHERE id=?').get(user_id);
       if(u) runDueAgents(u);
@@ -1172,7 +1192,7 @@ async function handleBridge(req, res, u, p, method) {
     if (method === 'GET' && p === '/api/bridge/status') {
       const s = bridgeSummary(user);
       return done(200, { ok: true, service: 'Deep Current', bridge: 'rumi-connector', version: 1,
-        models: 'GPT-OSS 120B/20B (honestly labeled)', premium: '$4.99/month or $49.99/year',
+        models: 'GPT-OSS 120B/20B (honestly labeled)', premium: 'Premium $4.99/mo (1,500 credits/wk), Surge $14.99/mo (4,500/wk, checkout opening soon), High Tide $39.99/mo (13,500/wk, checkout opening soon)', tiers: Object.values(TIERS),
         allowance: allowanceFor(user),
         account: s.account, agents: s.agents.length, pendingDrafts: s.pendingDrafts.length,
         dueFollowups: s.customers.dueCount, unpaidInvoices: s.documents.unpaidInvoiceCount,
@@ -1314,10 +1334,10 @@ async function handleChat(req, res, user) {
   const used = usage ? usage.count : 0;
   const allowance = allowanceFor(user);
   if (!user.premium && used >= FREE_PER_DAY) {
-    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Your free messages reset at midnight Eastern. Premium ($4.99/mo) gives ${PREMIUM_WEEKLY_CREDITS.toLocaleString()} work credits a week instead of a daily cap.`, allowance });
+    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Your free messages reset at midnight Eastern. Premium ($4.99/mo) gives 1,500 work credits a week instead of a daily cap; Surge and High Tide give more.`, allowance });
   }
   if (user.premium && allowance.exhausted) {
-    return sendJSON(res, 429, { error: `Weekly Premium allowance used up (${PREMIUM_WEEKLY_CREDITS.toLocaleString()} credits). Chat and agent runs resume Monday midnight Eastern (${allowance.resetsOn}). Your Business panel, drafts and approvals still work.`, allowance });
+    return sendJSON(res, 429, { error: `Weekly ${allowance.tierName} allowance used up (${allowance.weeklyCredits.toLocaleString()} credits). Chat and agent runs resume Monday midnight Eastern (${allowance.resetsOn}). Your Business panel, drafts and approvals still work.`, allowance });
   }
   // Premium fair-use: first 1,000 credits/week on any preset, then Fast
   // GPT-OSS 20B continuation for the remaining 500.
@@ -1422,7 +1442,7 @@ async function handleChat(req, res, user) {
     .run(uid(), convId, 'assistant', full, modelKey, sources.length ? JSON.stringify(sources) : null);
   countUsage(user.id, day);
   const remaining = user.premium ? null : Math.max(0, FREE_PER_DAY - (used + 1));
-  send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: true, throttled, throttledNote: throttled ? 'Past 1,000 credits this week — on Fast GPT-OSS 20B until the Monday reset, so you can keep chatting.' : null, remaining, allowance: allowanceFor(user) });
+  send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: true, throttled, throttledNote: throttled ? 'Past your full-model credits this week — on Fast GPT-OSS 20B until the Monday reset, so you can keep chatting.' : null, remaining, allowance: allowanceFor(user) });
   res.end();
 }
 
@@ -1605,7 +1625,7 @@ const server = http.createServer(async (req, res) => {
       if (method === 'GET' && p === '/api/account') {
         const day = nyDay();
         const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
-        return sendJSON(res, 200, { id: user.id, email: user.email, name: user.name, picture: user.picture, premium: !!user.premium, isOwner: isOwner(user), googleLinked: !!user.google_sub, usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, allowance: allowanceFor(user), integrations: connectedProviders(user.id) });
+        return sendJSON(res, 200, { id: user.id, email: user.email, name: user.name, picture: user.picture, premium: !!user.premium, tier: tierOf(user).key, tierName: tierOf(user).name, isOwner: isOwner(user), googleLinked: !!user.google_sub, usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, allowance: allowanceFor(user), integrations: connectedProviders(user.id) });
       }
       if (method === 'POST' && p === '/api/chat') return handleChat(req, res, user);
       if (method === 'POST' && p === '/api/transcribe') return handleTranscribe(req, res, user);
@@ -2350,11 +2370,14 @@ const server = http.createServer(async (req, res) => {
         }
         return sendJSON(res, 200, { ok:true, status: b.paid ? 'paid' : 'rejected' });
       }
+      if (method === 'GET' && p === '/api/tiers') {
+        return sendJSON(res, 200, { tiers: Object.values(TIERS), freePerDay: FREE_PER_DAY,
+          note: '1 credit = 1 chat message or 1 background-agent run. Credits reset Monday midnight Eastern, no rollover. Phone calls and video generation are planned and are not included in any tier today. One-time payments are not lifetime plans.' });
+      }
       if (method === 'POST' && p === '/api/premium/claim') {
         const b = await readBody(req);
         const payEmail = String(b.paymentEmail || user.email || '').trim().toLowerCase();
         if (!payEmail.includes('@')) return sendJSON(res, 400, { error: 'Enter the email you used at Stripe checkout.' });
-        if (user.premium) return sendJSON(res, 200, { ok: true, premium: true, message: 'Premium is already active on this account.' });
         // Auto-verify ONLY when Stripe session carries this account's
         // client_reference_id (set on the payment link) — email alone is
         // never enough to auto-unlock (anyone could type someone's email).
@@ -2364,14 +2387,17 @@ const server = http.createServer(async (req, res) => {
             const r = await fetchTimeout('https://api.stripe.com/v1/checkout/sessions?limit=100', { headers: { 'Authorization': 'Basic ' + Buffer.from(sec + ':').toString('base64'), 'User-Agent': UA } }, 30000);
             if (r.ok) {
               const list = (await r.json()).data || [];
-              const hit = list.find(x => x.client_reference_id === user.id && x.payment_status === 'paid' && x.currency === 'usd' && [499, 4999].includes(x.amount_total));
+              const hit = list.filter(x => x.client_reference_id === user.id && x.payment_status === 'paid' && x.currency === 'usd' && TIER_BY_AMOUNT[x.amount_total]).sort((a,b)=>TIERS[TIER_BY_AMOUNT[b.amount_total]].rank-TIERS[TIER_BY_AMOUNT[a.amount_total]].rank)[0];
               if (hit) {
-                db.prepare('UPDATE users SET premium=1 WHERE id=?').run(user.id);
+                const newTier = TIER_BY_AMOUNT[hit.amount_total];
+                if (user.premium && TIERS[newTier].rank <= tierOf(user).rank)
+                  return sendJSON(res, 200, { ok: true, premium: true, tier: tierOf(user).key, message: tierOf(user).name + ' is already active on this account.' });
+                db.prepare('UPDATE users SET premium=1, tier=? WHERE id=?').run(newTier, user.id);
                 const claimId = uid();
                 const refRow = db.prepare('SELECT * FROM referrals WHERE referred_user_id=?').get(user.id);
                 db.prepare("INSERT INTO premium_claims(id,user_id,account_email,payment_email,status,stripe_session,resolved_at,amount_cents,referrer_user_id,referral_code) VALUES(?,?,?,?, 'approved',?,datetime('now'),?,?,?)").run(claimId, user.id, user.email || null, payEmail, hit.id, hit.amount_total, refRow?.referrer_user_id || null, refRow?.code || null);
                 recordReferralEarning({ id: claimId, user_id: user.id }, hit.amount_total);
-                return sendJSON(res, 200, { ok: true, premium: true, message: 'Payment confirmed — Premium is now active. Enjoy!' });
+                return sendJSON(res, 200, { ok: true, premium: true, tier: newTier, message: 'Payment confirmed — ' + TIERS[newTier].name + ' is now active. Enjoy!' });
               }
             }
           } catch {}
@@ -2390,8 +2416,8 @@ const server = http.createServer(async (req, res) => {
         const b = await readBody(req);
         const claim = db.prepare('SELECT * FROM premium_claims WHERE id=?').get(String(b.id || ''));
         if (!claim) return sendJSON(res, 404, { error: 'Claim not found.' });
-        const amount = [499, 4999].includes(Number(b.amountCents)) ? Number(b.amountCents) : 499;
-        if (b.approve) { db.prepare('UPDATE users SET premium=1 WHERE id=?').run(claim.user_id); recordReferralEarning(claim, amount); }
+        const amount = TIER_BY_AMOUNT[Number(b.amountCents)] ? Number(b.amountCents) : 499;
+        if (b.approve) { db.prepare('UPDATE users SET premium=1, tier=? WHERE id=?').run(TIER_BY_AMOUNT[amount], claim.user_id); recordReferralEarning(claim, amount); }
         db.prepare("UPDATE premium_claims SET status=?, amount_cents=?, resolved_at=datetime('now') WHERE id=?").run(b.approve ? 'approved' : 'rejected', b.approve ? amount : claim.amount_cents, claim.id);
         return sendJSON(res, 200, { ok: true, status: b.approve ? 'approved' : 'rejected' });
       }
@@ -2401,8 +2427,9 @@ const server = http.createServer(async (req, res) => {
         const targetEmail = String(b.email || OWNER_EMAIL).toLowerCase();
         const row = db.prepare('SELECT * FROM users WHERE lower(email)=?').get(targetEmail);
         if (!row) return sendJSON(res, 404, { error: 'No account with that email yet — they need to sign in first.' });
-        db.prepare('UPDATE users SET premium=? WHERE id=?').run(b.premium ? 1 : 0, row.id);
-        return sendJSON(res, 200, { ok: true, email: row.email, premium: !!b.premium });
+        const setTier = b.premium ? (TIERS[b.tier] && b.tier !== 'free' ? b.tier : 'premium') : 'free';
+        db.prepare('UPDATE users SET premium=?, tier=? WHERE id=?').run(b.premium ? 1 : 0, setTier, row.id);
+        return sendJSON(res, 200, { ok: true, email: row.email, premium: !!b.premium, tier: setTier });
       }
       if (method === 'POST' && p === '/api/account/delete') {
         const id = user.id;
