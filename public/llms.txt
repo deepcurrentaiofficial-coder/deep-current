@@ -19,7 +19,7 @@ All five choices are presets over the open GPT-OSS 20B and 120B models; they are
 ## Pricing
 
 - Free: 15 successful messages/day.
-- Premium monthly: $4.99/month, no daily message cap (disclosed heavy-use switch to Fast after 300+ messages in a day).
+- Premium monthly: $4.99/month, 1,500 work credits/week with no daily cap (1 credit = 1 chat message or 1 agent run; first 1,000 on any preset, next 500 on Fast GPT-OSS 20B; resets Monday midnight Eastern, no rollover).
 - Premium yearly: $49.99/year, same Premium access billed yearly.
 - One-time options in the app: $4.99 once or $49.99 once unlock the same Premium with no auto-renewal and nothing to cancel.
 - Referral program: earn 20% commission on real Premium sales from people you refer, $20 minimum payout, paid manually after owner review. No earnings are guaranteed.
@@ -40,7 +40,7 @@ The app also includes an Agent Workspace (chats, memory notes, goals/tasks, remi
 ## Pages
 
 - [Deep Current app](https://deep-current.onrender.com/): open the chat app and try it free.
-- [Pricing](https://deep-current.onrender.com/pricing): free plan, Premium $4.99/month or $49.99/year, and the heavy-use fair-use disclosure.
+- [Pricing](https://deep-current.onrender.com/pricing): free plan, Premium $4.99/month or $49.99/year, and the weekly-allowance disclosure.
 - [Models](https://deep-current.onrender.com/models): the five GPT-OSS presets and honest-labelling details.
 - [Compare AI chat apps](https://deep-current.onrender.com/compare-ai-chat-apps): how Deep Current compares on price and features.
 - [Affordable AI assistant](https://deep-current.onrender.com/affordable-ai-assistant): the $4.99 Premium positioning.

@@ -15,6 +15,11 @@ function detectPlatform() {
   return 'web';
 }
 function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+// Premium weekly allowance: 1,500 work credits/week (chat message or agent
+// run = 1), first 1,000 on any preset then Fast continuation, resets Monday
+// midnight Eastern. Server is the source of truth via account.allowance.
+function allowanceOf(a) { return (a && a.allowance) || { weeklyCredits: 1500, fullModelCredits: 1000, usedThisWeek: 0, remainingThisWeek: 1500, resetsOn: '', fastContinuation: false, exhausted: false }; }
+function premiumUsageText(a) { const al = allowanceOf(a); return `Premium: ${al.usedThisWeek.toLocaleString()}/${al.weeklyCredits.toLocaleString()} credits this week · ${al.remainingThisWeek.toLocaleString()} left · resets Monday midnight Eastern`; }
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
   const j = await r.json().catch(() => ({}));
@@ -24,11 +29,11 @@ async function api(path, opts = {}) {
 async function refreshAccount() {
   state.account = await api('/api/account');
   const a = state.account;
-  $('#usageLine').textContent = a.premium ? 'Premium — no daily limit' : `Free: ${a.usedToday}/${a.freePerDay} messages today`;
+  $('#usageLine').textContent = a.premium ? premiumUsageText(a) : `Free: ${a.usedToday}/${a.freePerDay} messages today`;
   const ws = $('#welcomeSignin'); if (ws) ws.hidden = !!a.googleLinked;
   const mp = $('#mobilePremiumBtn'); if (mp) mp.innerHTML = a.premium ? '⭐<span>Premium ✓</span>' : '⭐<span>Premium</span>';
   const du = $('#drawerUsage');
-  if (du) { const left = Math.max(0, (a.freePerDay || 15) - (a.usedToday || 0)); du.textContent = a.premium ? 'Premium — no daily limit' : `Free: ${a.usedToday}/${a.freePerDay} today · ${left} left` + (left <= 3 ? ' — Premium $4.99/mo removes the daily limit' : ''); }
+  if (du) { const left = Math.max(0, (a.freePerDay || 15) - (a.usedToday || 0)); du.textContent = a.premium ? premiumUsageText(a) : `Free: ${a.usedToday}/${a.freePerDay} today · ${left} left` + (left <= 3 ? ' — Premium $4.99/mo: 1,500 credits/week, no daily cap' : ''); }
   const dp = $('#drawerPremiumBtn'); if (dp) dp.hidden = !!a.premium;
 }
 // Ripple — living water avatar states. Idle always moves like water.
@@ -266,7 +271,7 @@ async function send(retryText, retried, keepBubble) {
       const j = await r.json().catch(() => ({}));
       bodyEl.className = '';
       bodyEl.textContent = j.error || 'Daily free limit reached.';
-      const m = document.createElement('div'); m.className = 'meta'; m.innerHTML = '<button data-upgrade="1">Upgrade to Premium — $4.99/mo, no daily limit</button>'; box.appendChild(m);
+      const m = document.createElement('div'); m.className = 'meta'; m.innerHTML = state.account?.premium ? '' : '<button data-upgrade="1">Upgrade to Premium — $4.99/mo, 1,500 credits/week</button>'; box.appendChild(m);
       // Put the unsent prompt back in the box (unless a new draft is there)
       // so upgrading — or coming back tomorrow — does not mean retyping it.
       if (!callMode && !input.value) { input.value = text; syncComposer(); }
@@ -797,14 +802,15 @@ function dcDueLabel(due){
 async function renderWorkspace(v){
   const a=state.account||{premium:false,usedToday:0,freePerDay:15};
   const left=Math.max(0,(a.freePerDay||15)-(a.usedToday||0));
-  const pct=a.premium?100:Math.min(100,Math.round(((a.usedToday||0)/(a.freePerDay||15))*100));
+  const al=allowanceOf(a);
+  const pct=a.premium?Math.min(100,Math.round((al.usedThisWeek/al.weeklyCredits)*100)):Math.min(100,Math.round(((a.usedToday||0)/(a.freePerDay||15))*100));
   v.innerHTML=`<div class="panel workspace-hero"><h2>🌊 Agent Workspace</h2>
   <p>Your Deep Current home base: chats, memory, goals, reminders, saved links, tools and Ripple voice in one place. Models are honestly labeled GPT-OSS 120B / 20B presets — see <a href="/models">Models</a>. Personality mode is the default.</p>
   <div class="sync-banner">${dcSyncLine(a)} ${a.googleLinked?'':'<div class="row" style="margin-top:8px"><button id="wsSignin">Sign in with Google to sync</button></div>'}</div>
   <div class="row"><button id="wsChat">💬 Open chat</button><button class="ghost" id="wsCall">🎙️ Talk to Ripple</button><button class="ghost" id="wsGoals">🎯 Goals & tasks</button><button class="ghost" id="wsMemory">🧠 Memory notes</button><button class="ghost" data-ws-nav="avatar">💧 Avatar &amp; Voice</button><button class="ghost" data-ws-nav="account">👤 Account</button></div>
-  <div class="usage-meter" aria-label="Daily message usage"><div class="usage-fill" style="width:${pct}%"></div></div>
-  <p class="muted">${a.premium?'<span class="tag">Premium active</span> No daily message limit (high fair-use allowance).':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · <b>'+left+' left</b> · Premium $4.99/mo or $49.99/yr removes the daily limit.'}</p>
-  ${(!a.premium&&left<=3)?'<div class="sync-banner">⏳ <b>Almost out for today:</b> '+left+' free message'+(left===1?'':'s')+' left. Premium ($4.99/mo, $49.99/yr) removes the daily limit so Ripple never has to stop mid-plan. <div class="row" style="margin-top:8px"><button data-ws-nav="upgrade">Upgrade — $4.99/mo</button></div></div>':''}
+  <div class="usage-meter" role="progressbar" aria-label="${a.premium?'Premium weekly allowance used':'Daily free messages used'}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="usage-fill" style="width:${pct}%"></div></div>
+  <p class="muted">${a.premium?'<span class="tag">Premium active</span> <b>'+al.usedThisWeek.toLocaleString()+'/'+al.weeklyCredits.toLocaleString()+' credits this week</b> · '+al.remainingThisWeek.toLocaleString()+' left · resets Monday midnight Eastern'+(al.resetsOn?' ('+al.resetsOn+')':'')+'. First '+al.fullModelCredits.toLocaleString()+' credits run on any preset, then Fast GPT-OSS 20B. 1 credit = 1 chat message or 1 agent run.':'Free: '+a.usedToday+'/'+a.freePerDay+' messages today · <b>'+left+' left</b> · Premium $4.99/mo or $49.99/yr: 1,500 credits/week, no daily cap.'}</p>
+  ${(!a.premium&&left<=3)?'<div class="sync-banner">⏳ <b>Almost out for today:</b> '+left+' free message'+(left===1?'':'s')+' left. Premium ($4.99/mo, $49.99/yr) gives 1,500 work credits a week with no daily cap, so Ripple does not stop mid-plan. <div class="row" style="margin-top:8px"><button data-ws-nav="upgrade">Upgrade — $4.99/mo</button></div></div>':''}
   <h3>☀️ Today</h3><div id="wsToday"><p class="muted">Loading your briefing…</p></div>
   <div class="row"><button class="ghost" id="wsPlanDay">🗓️ Ask Ripple to plan my day</button><button class="ghost" id="wsExport">⬇ Export my workspace data</button></div>
   <p class="muted" id="wsExportMsg">Export downloads a JSON file of your chats list, memory, goals, reminders and saved links — your data, take it anywhere.</p>
@@ -818,7 +824,7 @@ async function renderWorkspace(v){
     <section class="panel ws-card"><h3>🔌 Tools & integrations</h3><div id="wsTools"><p class="muted">Loading…</p></div><button class="ghost" data-ws-nav="integrations">Manage tools</button></section>
     <section class="panel ws-card"><h3>⏰ Reminders ${dcSyncTag(a)}</h3><div id="wsRemList"></div><div class="row"><input id="wsRemText" placeholder="Remind me to…"><input id="wsRemWhen" type="datetime-local" style="width:auto" aria-label="Reminder time"></div><div class="row" style="margin-top:6px"><button class="ghost" data-rem-quick="hour">In 1 hour</button><button class="ghost" data-rem-quick="tomorrow">Tomorrow 9am</button><button id="wsRemAdd">Add reminder</button></div><p class="muted">Saved to your account${a.googleLinked?' and synced across devices':''}. No background push notification yet — overdue ones are flagged here and in Today, and Ripple can see them in chat when planning with you.</p></section>
     <section class="panel ws-card"><h3>🔗 Files & links ${dcSyncTag(a)}</h3><div id="wsLinkList"></div><div class="row"><input id="wsLinkTitle" placeholder="Title (optional)"><input id="wsLinkUrl" placeholder="https://…"></div><div class="row" style="margin-top:6px"><button id="wsLinkAdd">Save link</button></div><p class="muted">Saved links live on your account${a.googleLinked?' and sync across devices':''}. Google Drive files are in Integrations when Google is connected — those come from your Google account. File uploads are not built yet.</p></section>
-    <section class="panel ws-card"><h3>⭐ Premium</h3>${a.premium?'<p class="muted">Premium is active on this account — no daily message limit.</p>':'<ul class="ws-list"><li>Free: 15 messages/day, all five GPT-OSS presets, memory, goals, Google tools</li><li>Premium: same everything, <b>no daily limit</b> (high fair-use allowance)</li><li>$4.99/month, or $49.99/year — yearly saves $9.89 vs paying monthly for a year</li><li>'+left+' free message'+(left===1?'':'s')+' left today</li></ul>'}<div class="row"><button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button><button class="ghost" data-share="1">🔗 Invite a friend</button></div><p class="muted">Friends get 15 free messages a day. If they buy Premium through your link, you earn 20% (paid manually, $20 minimum).</p></section>
+    <section class="panel ws-card"><h3>⭐ Premium</h3>${a.premium?'<p class="muted">Premium is active: <b>'+al.usedThisWeek.toLocaleString()+'/'+al.weeklyCredits.toLocaleString()+' credits used this week</b>, '+al.remainingThisWeek.toLocaleString()+' left, resets Monday midnight Eastern.</p>':'<ul class="ws-list"><li>Free: 15 messages/day, all five GPT-OSS presets, memory, goals, Google tools</li><li>Premium: same everything, <b>1,500 work credits/week, no daily cap</b> (first 1,000 on any preset, then Fast; resets Monday midnight Eastern)</li><li>$4.99/month, or $49.99/year — yearly saves $9.89 vs paying monthly for a year</li><li>'+left+' free message'+(left===1?'':'s')+' left today</li></ul>'}<div class="row"><button data-ws-nav="upgrade">${a.premium?'View Premium':'Upgrade — $4.99/mo'}</button><button class="ghost" data-share="1">🔗 Invite a friend</button></div><p class="muted">Friends get 15 free messages a day. If they buy Premium through your link, you earn 20% (paid manually, $20 minimum).</p></section>
     <section class="panel ws-card"><h3>🗺️ Agent roadmap — honest status</h3><ul class="ws-list"><li>✅ Chat, memory, goals, follow-ups, Today briefing</li><li>✅ Account-synced reminders & saved links (Ripple sees them in chat)</li><li>✅ Gmail / Calendar / Drive when you connect Google</li><li>✅ Ripple voice call & dictation (device mic), data export</li><li>🛠️ Next: file uploads, scheduled agent jobs, push notifications</li><li>🚫 Not yet: controlling your browser, phone or computer</li></ul><p class="muted">Deep Current will never claim a tool works until it actually does.</p></section>
   </div>`;
   v.querySelectorAll('[data-ws-nav]').forEach(b=>b.onclick=()=>showView(b.dataset.wsNav));
@@ -1068,8 +1074,8 @@ function renderUpgrade(v) {
   if (state.platform === 'play') {
     // Play build: ONLY Google Play Billing, zero Stripe links / steering text.
     v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
-      <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out.</p>
-      <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>no daily limit</b> — for people who chat with Ripple all day</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
+      <p>Premium replaces the daily cap with a big weekly allowance: <b>1,500 work credits a week</b> — about 214 messages a day, every day, or a whole week of heavy work in a few big days. 1 credit = 1 chat message or 1 background-agent run. The first 1,000 credits run on any preset; the next 500 continue on Fast GPT-OSS 20B. Credits reset Monday midnight Eastern.</p>
+      <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>1,500 credits/week and no daily cap</b> — weeks of work, resetting every Monday</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
       <div class="paywall">
         <div class="plan"><b>$4.99 / month</b><p class="muted">deep_current_premium_monthly — auto-renews monthly until cancelled.</p><button id="playMonthly">Subscribe — $4.99/mo</button></div>
         <div class="plan"><b>$49.99 / year</b><p class="muted">deep_current_premium_yearly — auto-renews yearly until cancelled.</p><button id="playYearly">Subscribe — $49.99/yr</button></div>
@@ -1101,11 +1107,11 @@ function renderUpgrade(v) {
   // client_reference_id so a payment can be matched back to the payer.
   const link = (u) => u + '?client_reference_id=' + encodeURIComponent(a.id || '') + (a.email ? '&prefilled_email=' + encodeURIComponent(a.email) : '');
   v.innerHTML = `<div class="panel"><h2>Deep Current Premium</h2>
-    <p>Premium has no daily limit. After very heavy use in one day (300+ messages) it switches to the Fast model so you can keep chatting — it never locks you out. ${a.premium ? '<span class="tag">Premium active</span>' : 'Free plan: 15 messages/day.'}</p>
-    <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>no daily limit</b> — for people who chat with Ripple all day</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
+    <p>Premium replaces the daily cap with a big weekly allowance: <b>1,500 work credits a week</b> — about 214 messages a day, every day, or a whole week of heavy work in a few big days. 1 credit = 1 chat message or 1 background-agent run. The first 1,000 credits run on any preset; the next 500 continue on Fast GPT-OSS 20B. Credits reset Monday midnight Eastern. ${a.premium ? '<span class="tag">Premium active</span> ' + premiumUsageText(a) + '.' : 'Free plan: 15 messages/day.'}</p>
+    <ul class="ws-list"><li><b>Free:</b> 15 messages/day, all five honest GPT-OSS 120B/20B presets, memory, goals, Google tools, Ripple voice</li><li><b>Premium:</b> the same everything with <b>1,500 credits/week and no daily cap</b> — weeks of work, resetting every Monday</li><li>Yearly ($49.99) saves $9.89 compared with paying $4.99 monthly for a year. No countdowns, no fake scarcity — the price is the price.</li></ul>
     ${a.googleLinked ? '' : '<p class="muted"><b>Sign in with Google first</b> so Premium stays tied to your account (not just this browser), then pay below with the same email.</p><div class="row"><button id="upgradeSignin">Sign in with Google</button></div>' }
     <h3>Choose how to pay — same Premium either way</h3>
-    <p class="muted">Every option below removes the 15/day limit. The only difference is how you pay: a subscription renews until you cancel; a one-time payment never auto-renews, so there is nothing to cancel. Not sure? Start with $4.99 — monthly if you want it to continue on its own, once if you do not.</p>
+    <p class="muted">Every option below replaces the 15/day limit with the 1,500-credit weekly allowance. The only difference is how you pay: a subscription renews until you cancel; a one-time payment never auto-renews, so there is nothing to cancel. Not sure? Start with $4.99 — monthly if you want it to continue on its own, once if you do not.</p>
     <div class="paywall">
       <div class="plan featured"><span class="tag">Start here</span><br><b>$4.99 / month</b><p class="muted">About 16¢ a day. Monthly subscription — renews monthly until cancelled. Cancel anytime in Stripe; Premium stays on until the end of the paid month.</p><a href="${link(STRIPE_LINKS.monthly)}" target="_blank" rel="noopener">Subscribe — $4.99/mo</a></div>
       <div class="plan"><span class="tag">Best value</span><br><b>$49.99 / year</b><p class="muted">About $4.17/month — saves $9.89 vs paying monthly for a year. Yearly subscription — renews yearly until cancelled.</p><a href="${link(STRIPE_LINKS.yearly)}" target="_blank" rel="noopener">Subscribe — $49.99/yr</a></div>
@@ -1122,7 +1128,7 @@ function renderUpgrade(v) {
 async function renderAccount(v) {
   const a = state.account || { premium: false, usedToday: 0, freePerDay: 15 };
   v.innerHTML = `<div class="panel"><h2>Account</h2>
-    <p>${a.name ? esc(a.name) + '<br>' : ''}${a.email ? esc(a.email) + '<br>' : 'Not signed in with Google yet.'}<span class="muted">${a.premium ? 'Premium' : 'Free'} · ${a.usedToday}/${a.freePerDay} messages today</span></p>
+    <p>${a.name ? esc(a.name) + '<br>' : ''}${a.email ? esc(a.email) + '<br>' : 'Not signed in with Google yet.'}<span class="muted">${a.premium ? premiumUsageText(a) : 'Free · ' + a.usedToday + '/' + a.freePerDay + ' messages today'}</span></p>
     <div class="row">${a.googleLinked ? '<span class="tag">Google connected</span>' : '<button id="accSignin">Sign in with Google</button>'}<a href="/privacy" target="_blank">Privacy Policy</a><a href="/terms" target="_blank">Terms</a><a href="/delete-account">Delete my account</a></div></div>
     <div id="referralPanel"></div>
     <div id="ownerPanel"></div>

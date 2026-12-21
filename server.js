@@ -105,6 +105,16 @@ try { db.prepare(`UPDATE users SET is_owner=1 WHERE lower(email) IN (${OWNER_EMA
 const uid = () => crypto.randomUUID();
 const nowISO = () => new Date().toISOString();
 const nyDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+// Premium weekly allowance week: Monday 00:00 America/New_York to next Monday.
+function nyWeek() {
+  const today = nyDay();
+  const d = new Date(today + 'T12:00:00Z');
+  const dow = (d.getUTCDay() + 6) % 7; // Monday = 0
+  const start = new Date(d); start.setUTCDate(d.getUTCDate() - dow);
+  const reset = new Date(start); reset.setUTCDate(start.getUTCDate() + 7);
+  const fmt = (x) => x.toISOString().slice(0, 10);
+  return { today, weekStart: fmt(start), resetsOn: fmt(reset) };
+}
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 
 // ---------- settings helpers ----------
@@ -284,10 +294,33 @@ const MODES = {
   },
 };
 const FREE_PER_DAY = 15;
-// Premium never hits a hard "you're out of credits" wall. After a very high
-// soft fair-use level the user keeps chatting, just on the Fast model, so a
-// paying user is never locked out mid-day. Free stays a clear 15/day.
-const PREMIUM_SOFT_DAILY = 300;
+// Premium weekly work allowance (Don, Dec 20 2026): generous weekly pool
+// instead of a daily cap, Muse-style. 1 credit = 1 successful chat message
+// or 1 background-agent run. First 1,000 credits/week run on any preset;
+// the next 500 continue on Fast GPT-OSS 20B; at 1,500 the week is used up
+// and chat/agent runs pause until the Monday-midnight-Eastern reset
+// (Business panel, drafts and approvals always stay available). The ceiling
+// protects model costs: at Groq GPT-OSS prices a typical message costs
+// well under a tenth of a cent, so 1,500/week is sustainable at $4.99/mo
+// for normal use while stopping runaway/automated abuse. Free stays 15/day.
+const PREMIUM_WEEKLY_CREDITS = 1500;
+const PREMIUM_FULL_MODEL_CREDITS = 1000;
+function allowanceFor(user) {
+  const { today, weekStart, resetsOn } = nyWeek();
+  const usedToday = (db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, today) || {}).count || 0;
+  const usedThisWeek = (db.prepare('SELECT COALESCE(SUM(count),0) AS n FROM usage WHERE user_id=? AND day>=? AND day<=?').get(user.id, weekStart, today) || {}).n || 0;
+  return {
+    premium: !!user.premium, freePerDay: FREE_PER_DAY, usedToday,
+    weeklyCredits: PREMIUM_WEEKLY_CREDITS, fullModelCredits: PREMIUM_FULL_MODEL_CREDITS,
+    usedThisWeek, remainingThisWeek: Math.max(0, PREMIUM_WEEKLY_CREDITS - usedThisWeek),
+    weekStart, resetsOn, resetLabel: 'Monday midnight Eastern',
+    fastContinuation: !!user.premium && usedThisWeek >= PREMIUM_FULL_MODEL_CREDITS && usedThisWeek < PREMIUM_WEEKLY_CREDITS,
+    exhausted: !!user.premium && usedThisWeek >= PREMIUM_WEEKLY_CREDITS,
+  };
+}
+function countUsage(userId, day) {
+  db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(userId, day || nyDay());
+}
 // One user hogging the AI backend must not bog the server down for everyone:
 // at most 4 AI calls run at once, the rest queue briefly, then fall back.
 const MAX_CONCURRENT_AI = 4;
@@ -657,6 +690,15 @@ function runAgent(user, key, trigger='manual'){
   ensureAgents(user.id);
   const row=db.prepare('SELECT * FROM business_agents WHERE user_id=? AND agent_key=?').get(user.id,key);
   if(!row) throw new Error('Agent not found.');
+  // Premium agent runs draw 1 credit from the weekly allowance. At the
+  // ceiling, skip cleanly (scheduled/catch-up runs must not crash) — the
+  // Business panel and draft approvals stay available regardless.
+  if (user.premium && allowanceFor(user).exhausted) {
+    return { id: null, agentKey: key, agentName: row.name || key, trigger, checked: 0, prepared: 0,
+      skipped: 'weekly-allowance',
+      summary: 'Weekly Premium allowance used up (' + PREMIUM_WEEKLY_CREDITS + ' credits). Agent runs resume at the Monday midnight Eastern reset. Drafts already prepared can still be approved.',
+      draftIds: [] };
+  }
   const def={name:row.name||key,schedule:row.schedule};
   const kind=row.kind||key;
   const profile=bizProfile(user.id); const seen=pendingDraftKeys(user.id);
@@ -773,6 +815,7 @@ function runAgent(user, key, trigger='manual'){
   const runId=uid();
   db.prepare('INSERT INTO agent_runs(id,user_id,agent_key,trigger,checked,prepared,summary,draft_ids) VALUES(?,?,?,?,?,?,?,?)')
     .run(runId,user.id,key,trigger,checked,draftIds.length,summary,JSON.stringify(draftIds));
+  if (user.premium) countUsage(user.id);
   db.prepare('UPDATE business_agents SET last_run_at=datetime(\'now\'), next_run_at=? WHERE user_id=? AND agent_key=?')
     .run(agentNextRun(row?.schedule||def.schedule),user.id,key);
   // Keep the activity feed bounded.
@@ -1130,6 +1173,7 @@ async function handleBridge(req, res, u, p, method) {
       const s = bridgeSummary(user);
       return done(200, { ok: true, service: 'Deep Current', bridge: 'rumi-connector', version: 1,
         models: 'GPT-OSS 120B/20B (honestly labeled)', premium: '$4.99/month or $49.99/year',
+        allowance: allowanceFor(user),
         account: s.account, agents: s.agents.length, pendingDrafts: s.pendingDrafts.length,
         dueFollowups: s.customers.dueCount, unpaidInvoices: s.documents.unpaidInvoiceCount,
         unpaidTotal: s.documents.unpaidTotal, rules: s.rules }, 'status');
@@ -1268,14 +1312,18 @@ async function handleChat(req, res, user) {
   const day = nyDay();
   const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
   const used = usage ? usage.count : 0;
+  const allowance = allowanceFor(user);
   if (!user.premium && used >= FREE_PER_DAY) {
-    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Your free messages reset at midnight Eastern. Upgrade to Premium for no daily limit.` });
+    return sendJSON(res, 429, { error: `Daily free limit reached (${FREE_PER_DAY}/day). Your free messages reset at midnight Eastern. Premium ($4.99/mo) gives ${PREMIUM_WEEKLY_CREDITS.toLocaleString()} work credits a week instead of a daily cap.`, allowance });
   }
-  // Premium soft fair-use: never block, just switch to the Fast model so the
-  // user keeps chatting instead of hitting a "credits used up" wall.
+  if (user.premium && allowance.exhausted) {
+    return sendJSON(res, 429, { error: `Weekly Premium allowance used up (${PREMIUM_WEEKLY_CREDITS.toLocaleString()} credits). Chat and agent runs resume Monday midnight Eastern (${allowance.resetsOn}). Your Business panel, drafts and approvals still work.`, allowance });
+  }
+  // Premium fair-use: first 1,000 credits/week on any preset, then Fast
+  // GPT-OSS 20B continuation for the remaining 500.
   let throttled = false;
   let modelKey = MODELS[body.model] ? body.model : 'auto';
-  if (user.premium && used >= PREMIUM_SOFT_DAILY) { modelKey = 'fast'; throttled = true; }
+  if (user.premium && allowance.fastContinuation) { modelKey = 'fast'; throttled = true; }
   // One chat at a time per user — a double-send must not eat two slots or
   // queue up behind itself and look like the server hung.
   if (chatInFlight.has(user.id)) return sendJSON(res, 429, { error: 'Already answering your last message — give it a moment.' });
@@ -1329,9 +1377,9 @@ async function handleChat(req, res, user) {
     const send2=(ev,data)=>res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
     send2('token',{token:reply});
     db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(),convId,'assistant',reply,modelKey);
-    db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(user.id,day);
+    countUsage(user.id, day);
     chatInFlight.delete(user.id);
-    send2('done',{conversationId:convId,model:MODELS[modelKey].label,modelKey,mode:modeKey,modeLabel:mode.label,sources:[],success:true,throttled:false,remaining:user.premium?null:Math.max(0,FREE_PER_DAY-(used+1))});
+    send2('done',{conversationId:convId,model:MODELS[modelKey].label,modelKey,mode:modeKey,modeLabel:mode.label,sources:[],success:true,throttled:false,remaining:user.premium?null:Math.max(0,FREE_PER_DAY-(used+1)),allowance:allowanceFor(user)});
     return res.end();
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' });
@@ -1366,15 +1414,15 @@ async function handleChat(req, res, user) {
   if (!ok || !full.trim()) {
     // Total failure: only the generic line, never technical details. Not counted.
     send('token', { token: FAIL_TEXT });
-    send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: false, throttled, remaining: user.premium ? null : FREE_PER_DAY - used });
+    send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: false, throttled, remaining: user.premium ? null : FREE_PER_DAY - used, allowance: allowanceFor(user) });
     db.prepare('INSERT INTO messages(id,conversation_id,role,content,model) VALUES(?,?,?,?,?)').run(uid(), convId, 'assistant', FAIL_TEXT, modelKey);
     return res.end();
   }
   db.prepare('INSERT INTO messages(id,conversation_id,role,content,model,sources) VALUES(?,?,?,?,?,?)')
     .run(uid(), convId, 'assistant', full, modelKey, sources.length ? JSON.stringify(sources) : null);
-  db.prepare("INSERT INTO usage(user_id,day,count) VALUES(?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET count=count+1").run(user.id, day);
+  countUsage(user.id, day);
   const remaining = user.premium ? null : Math.max(0, FREE_PER_DAY - (used + 1));
-  send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: true, throttled, throttledNote: throttled ? 'Heavy use today — switched to Fast so you can keep chatting.' : null, remaining });
+  send('done', { conversationId: convId, model: model.label, modelKey, mode: modeKey, modeLabel: mode.label, sources, success: true, throttled, throttledNote: throttled ? 'Past 1,000 credits this week — on Fast GPT-OSS 20B until the Monday reset, so you can keep chatting.' : null, remaining, allowance: allowanceFor(user) });
   res.end();
 }
 
@@ -1557,7 +1605,7 @@ const server = http.createServer(async (req, res) => {
       if (method === 'GET' && p === '/api/account') {
         const day = nyDay();
         const usage = db.prepare('SELECT count FROM usage WHERE user_id=? AND day=?').get(user.id, day);
-        return sendJSON(res, 200, { id: user.id, email: user.email, name: user.name, picture: user.picture, premium: !!user.premium, isOwner: isOwner(user), googleLinked: !!user.google_sub, usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, integrations: connectedProviders(user.id) });
+        return sendJSON(res, 200, { id: user.id, email: user.email, name: user.name, picture: user.picture, premium: !!user.premium, isOwner: isOwner(user), googleLinked: !!user.google_sub, usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, allowance: allowanceFor(user), integrations: connectedProviders(user.id) });
       }
       if (method === 'POST' && p === '/api/chat') return handleChat(req, res, user);
       if (method === 'POST' && p === '/api/transcribe') return handleTranscribe(req, res, user);
@@ -1755,7 +1803,7 @@ const server = http.createServer(async (req, res) => {
         const nowMs = Date.now();
         return sendJSON(res, 200, {
           premium: !!user.premium, googleLinked: !!user.google_sub,
-          usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY,
+          usedToday: usage ? usage.count : 0, freePerDay: FREE_PER_DAY, allowance: allowanceFor(user),
           counts: {
             chats: db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE user_id=?').get(user.id).n,
             memories: db.prepare('SELECT COUNT(*) AS n FROM memories WHERE user_id=?').get(user.id).n,
