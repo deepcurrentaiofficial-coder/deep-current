@@ -1115,8 +1115,12 @@ function renderUpgrade(v) {
     <div class="paywall">
       <div class="plan"><b>Free</b><p class="muted">$0/month<br>15 messages/day<br>Standard speed<br>All five GPT-OSS presets</p></div>
       <div class="plan featured"><span class="tag">Start here</span><br><b>Premium</b><p class="muted">$4.99/month · $49.99/year<br><b>1,500 weekly work credits</b><br>First 1,000 on any preset, then Fast GPT-OSS 20B<br>Priority speed</p></div>
+      <div class="plan"><b>Undertow</b><p class="muted">$9.99/month · $99.99/year<br><b>3,000 weekly work credits</b><br>First 2,100 on any preset, then Fast GPT-OSS 20B<br>Faster priority speed</p><button disabled>Checkout opening soon</button></div>
       <div class="plan"><b>Surge</b><p class="muted">$14.99/month · $149.99/year<br><b>4,500 weekly work credits</b><br>First 3,375 on any preset, then Fast GPT-OSS 20B<br>Higher priority speed</p><button disabled>Checkout opening soon</button></div>
-      <div class="plan"><b>High Tide</b><p class="muted">$39.99/month · $399.99/year<br><b>13,500 weekly work credits</b><br>First 10,125 on any preset, then Fast GPT-OSS 20B<br>Highest priority speed</p><button disabled>Checkout opening soon</button></div>
+      <div class="plan"><b>Breaker</b><p class="muted">$24.99/month · $249.99/year<br><b>8,000 weekly work credits</b><br>First 6,000 on any preset, then Fast GPT-OSS 20B<br>Even higher priority speed</p><button disabled>Checkout opening soon</button></div>
+      <div class="plan"><b>High Tide</b><p class="muted">$39.99/month · $399.99/year<br><b>13,500 weekly work credits</b><br>First 10,125 on any preset, then Fast GPT-OSS 20B<br>Top priority speed</p><button disabled>Checkout opening soon</button></div>
+      <div class="plan"><b>Tsunami</b><p class="muted">$79.99/month · $799.99/year<br><b>24,000 weekly work credits</b><br>First 19,200 on any preset, then Fast GPT-OSS 20B<br>Elite priority speed</p><button disabled>Checkout opening soon</button></div>
+      <div class="plan"><b>Leviathan</b><p class="muted">$149.99/month · $1,499.99/year<br><b>48,000 weekly work credits</b><br>First 38,400 on any preset, then Fast GPT-OSS 20B<br>Maximum priority speed</p><button disabled>Checkout opening soon</button></div>
     </div>
     <p class="muted">Phone calls and video generation are planned for Deep Current and are <b>not included in any tier today</b> — when they launch, higher tiers will get the larger allowances. Subscriptions renew until cancelled. One-time payments are not lifetime plans.</p>
     <h3>Choose how to pay for Premium — same Premium either way</h3>
