@@ -34,6 +34,12 @@ try {
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const OWNER_EMAIL = 'donaldjenkins880@gmail.com';
+// Don operates Deep Current from both his personal Google account and the
+// Deep Current business account. Either signed-in account is the owner for
+// consent/owner purposes; accepting only the personal address caused the
+// connector consent loop when Don was signed in as the business account.
+const OWNER_EMAILS = [OWNER_EMAIL, 'deepcurrentaiofficial@gmail.com'];
+const isOwnerEmail = (email) => !!email && OWNER_EMAILS.includes(String(email).trim().toLowerCase());
 const DB_PATH = process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('sqlite:')
   ? process.env.DATABASE_URL.slice('sqlite:'.length)
   : path.join(__dirname, 'data', 'deep-current.db');
@@ -79,7 +85,7 @@ CREATE TABLE IF NOT EXISTS bridge_audit (id TEXT PRIMARY KEY, user_id TEXT, clie
 CREATE TABLE IF NOT EXISTS business_documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_id TEXT, kind TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', line_items TEXT NOT NULL DEFAULT '[]', total_cents INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', due_date TEXT, notes TEXT NOT NULL DEFAULT '', sent_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
 // referral columns on older DBs
-for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"],['oauth_clients','reg_token_hash','TEXT']]) {
+for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"],['oauth_clients','reg_token_hash','TEXT'],['oauth_states','return_to','TEXT']]) {
   const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(r=>r.name);
   if (!cols.includes(c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`);
 }
@@ -92,6 +98,9 @@ const seed = db.prepare("SELECT value FROM settings WHERE key='legacy_owner_prem
 if (!seed.get()) db.prepare("INSERT INTO settings(key,value) VALUES('legacy_owner_premium','true')").run();
 if (!db.prepare("SELECT value FROM settings WHERE key='owner_email'").get())
   db.prepare("INSERT INTO settings(key,value) VALUES('owner_email',?)").run(OWNER_EMAIL);
+// Promote already-signed-in owner accounts (either owner email) so an
+// existing session sees owner/consent approval without re-signing in.
+try { db.prepare(`UPDATE users SET is_owner=1 WHERE lower(email) IN (${OWNER_EMAILS.map(()=>'?').join(',')})`).run(...OWNER_EMAILS); } catch (e) { console.error('owner promotion skipped:', e.message); }
 
 const uid = () => crypto.randomUUID();
 const nowISO = () => new Date().toISOString();
@@ -175,9 +184,17 @@ function parseCookies(req) {
   return out;
 }
 function setCookie(res, sid) {
-  res.setHeader('Set-Cookie', `dc_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000`);
+  const secure = PUBLIC_URL.startsWith('https://') ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `dc_session=${sid}; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000${secure}`);
 }
-function isOwner(user) { return !!user && Boolean(user.is_owner === 1 || (user.email && user.email.toLowerCase() === OWNER_EMAIL)); }
+function isOwner(user) { return !!user && Boolean(user.is_owner === 1 || isOwnerEmail(user.email)); }
+// Only ever return to a local connector-authorize request after sign-in.
+function safeReturnTo(v) {
+  const s = String(v || '');
+  if (!s.startsWith('/oauth/authorize?') || s.startsWith('//') || s.includes('\\')) return null;
+  try { const u = new URL(s, 'http://localhost'); return u.pathname === '/oauth/authorize' ? u.pathname + u.search : null; }
+  catch { return null; }
+}
 // ---------- referral / affiliate (manual payout only, never auto-pay) ----------
 const REF_COMMISSION_PERCENT = () => { const v=getSetting('referral_commission_percent'); const n = v===null?NaN:Number(v); return Number.isFinite(n) && n >= 0 && n <= 90 ? n : 20; };
 const REF_MIN_PAYOUT_CENTS = () => { const v=getSetting('referral_min_payout_cents'); const n = v===null?NaN:Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n) : 2000; };
@@ -1006,7 +1023,13 @@ async function handleOAuth(req, res, u, p, method) {
     if (!q.get('code_challenge') || q.get('code_challenge_method') !== 'S256') return page('Connector error', '<h1>Unsupported request</h1><p>PKCE (S256) is required for this connection. Start again from Muse.</p>', 400);
     const user = getOrCreateUser(req, res);
     if (!user.google_sub || !isOwner(user)) {
-      return page('Sign in first', `<h1>Connect ${esc(client.name || 'your assistant')}</h1><p>First sign in to Deep Current with the owner Google account, then open this connection link again.</p><p><a href="/" style="color:#7fd0ff">Open Deep Current and sign in</a></p>`);
+      const returnTo = '/oauth/authorize?' + q.toString();
+      const signInHref = '/auth/google/start?return_to=' + encodeURIComponent(returnTo);
+      const who = user.google_sub && user.email
+        ? `<p>You are signed in as <b>${esc(user.email)}</b>, which is not a Deep Current owner account. Sign in with the owner Google account to approve this connection.</p>`
+        : `<p>Sign in with the Deep Current owner Google account to approve this connection. You will come straight back here to tap Approve — this connection request is preserved.</p>`;
+      bridgeAudit(user.id, client.client_id, method, p, 'authorize-signin-required', 200);
+      return page('Sign in first', `<h1>Connect ${esc(client.name || 'your assistant')}</h1>${who}<p><a href="${esc(signInHref)}" style="display:inline-block;background:#1db954;color:#fff;font-size:16px;padding:12px 22px;border-radius:10px;text-decoration:none">Sign in with Google</a></p>`);
     }
     const scope = (q.get('scope') || BRIDGE_SCOPES.join(' ')).split(/\s+/).filter(s => BRIDGE_SCOPES.includes(s)).join(' ') || BRIDGE_SCOPES.join(' ');
     const nonce = crypto.randomBytes(24).toString('hex');
@@ -1377,7 +1400,7 @@ async function completeGoogleAuth(code, state) {
   const uiRes = await fetchTimeout('https://openidconnect.googleapis.com/v1/userinfo', { headers: { 'Authorization': 'Bearer ' + tok.access_token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
   if (!uiRes.ok) { console.error('completeGoogleAuth: userinfo failed', uiRes.status); return { error: 'Could not read your Google profile. Please try again.' }; }
   const profile = await uiRes.json();
-  return { profile, tok };
+  return { profile, tok, returnTo: safeReturnTo(row.return_to) };
 }
 function linkGoogleUser(user, profile, tok) {
   const existing = db.prepare('SELECT * FROM users WHERE google_sub=?').get(profile.sub);
@@ -1405,7 +1428,7 @@ function linkGoogleUser(user, profile, tok) {
   } else if (!existing) {
     target = user;
   }
-  const owner = profile.email && profile.email.toLowerCase() === OWNER_EMAIL;
+  const owner = isOwnerEmail(profile.email);
   const premium = (owner && getSetting('legacy_owner_premium') === 'true') ? 1 : (target.premium || 0);
   db.prepare('UPDATE users SET google_sub=?, email=?, name=?, picture=?, is_owner=?, premium=? WHERE id=?')
     .run(profile.sub, profile.email || null, profile.name || null, profile.picture || null, owner ? 1 : 0, premium, target.id);
@@ -1456,6 +1479,36 @@ const server = http.createServer(async (req, res) => {
     if (method === 'GET' && SEO_PAGES[p]) return serveFile(req, res, path.join(PUBLIC_DIR, SEO_PAGES[p]));
     if (method === 'GET' && (p === '/health' || p === '/ping')) { res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Content-Length':2,'X-Deep-Current-Build':'20261218-try2'}); return res.end('ok'); }
 
+    // Start Google sign-in server-side, optionally returning to a preserved
+    // connector authorize request (consent page in an in-app browser whose
+    // cookie jar differs from the browser where the owner already signed in).
+    if (method === 'GET' && p === '/auth/google/start') {
+      const clientId = googleClientId();
+      if (!clientId) { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent('Google sign-in is not set up yet.') }); return res.end(); }
+      const state = crypto.randomBytes(24).toString('hex');
+      db.prepare('INSERT INTO oauth_states(state,provider,created_at,return_to) VALUES(?,?,?,?)')
+        .run(state, 'google', Date.now(), safeReturnTo(u.searchParams.get('return_to')));
+      const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+        client_id: clientId, redirect_uri: googleRedirectUri(), response_type: 'code',
+        scope: googleScopes().join(' '), access_type: 'offline', prompt: 'select_account consent', state,
+      }).toString();
+      res.writeHead(302, { Location: url, 'Cache-Control': 'no-store' }); return res.end();
+    }
+    // Google returns to PUBLIC_URL + '/' with ?code&state. When that sign-in
+    // was started from connector consent, complete it server-side and go
+    // straight back to the preserved authorize request (state/PKCE/client
+    // intact) instead of dropping Don on the home page in a loop.
+    if (method === 'GET' && p === '/' && u.searchParams.get('code') && u.searchParams.get('state')) {
+      const peek = db.prepare("SELECT return_to FROM oauth_states WHERE state=? AND provider='google'").get(u.searchParams.get('state'));
+      if (peek && safeReturnTo(peek.return_to)) {
+        const user = getOrCreateUser(req, res);
+        const out = await completeGoogleAuth(u.searchParams.get('code'), u.searchParams.get('state'));
+        if (out.error) { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent(out.error) }); return res.end(); }
+        const linked = linkGoogleUser(user, out.profile, out.tok);
+        setCookie(res, linked.sid);
+        res.writeHead(302, { Location: out.returnTo || '/?signed_in=1', 'Cache-Control': 'no-store' }); return res.end();
+      }
+    }
     // Google OAuth callback (server-side; redirect URI is PUBLIC_URL + '/', so the
     // client also completes sign-in via /api/auth/google/complete when ?code&state land on /)
     if (method === 'GET' && p === '/auth/google/callback') {
@@ -1464,7 +1517,7 @@ const server = http.createServer(async (req, res) => {
       if (out.error) { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent(out.error) }); return res.end(); }
       const linked = linkGoogleUser(user, out.profile, out.tok);
       setCookie(res, linked.sid);
-      res.writeHead(302, { Location: '/?signed_in=1' }); return res.end();
+      res.writeHead(302, { Location: out.returnTo || '/?signed_in=1' }); return res.end();
     }
     if (method === 'GET' && (p === '/auth/spotify/callback' || p === '/auth/facebook/callback')) {
       const provider = p.includes('spotify') ? 'spotify' : 'facebook';

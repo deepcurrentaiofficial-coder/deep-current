@@ -16,7 +16,12 @@ Kill switch: set `BRIDGE_DISABLED=1` in the environment.
   and no payment actions**. Nothing sends without the owner approving the
   exact draft in Deep Current.
 - Consent is owner-only: the authorizing account must be signed in with
-  Google as the Deep Current owner.
+  Google as a Deep Current owner account (Don's personal account or the
+  Deep Current business account, deepcurrentaiofficial@gmail.com). If the
+  consent page is opened in a browser/webview without the owner's session
+  cookie, it offers **Sign in with Google** and returns straight to the
+  same preserved authorize request (client/state/PKCE intact) to tap
+  Approve — no re-opening the connection link, no loop.
 - Scopes: `bridge:read`, `bridge:prepare` (least privilege).
 - Rate limits: 120 bridge calls/minute per connection; registration and
   token endpoints limited per IP.
