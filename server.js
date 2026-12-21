@@ -923,7 +923,7 @@ async function handleOAuth(req, res, u, p, method) {
       response_types_supported: ['code'],
       grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256'],
-      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
+      token_endpoint_auth_methods_supported: ['none', 'client_secret_basic', 'client_secret_post'],
       scopes_supported: BRIDGE_SCOPES,
     });
   }
@@ -933,16 +933,19 @@ async function handleOAuth(req, res, u, p, method) {
     const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
     if (!uris.length || uris.length > 5 || !uris.every(validRedirectUri))
       return sendJSON(res, 400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris must be https URLs (http only for localhost).' });
-    const authMethod = ['client_secret_basic', 'client_secret_post', 'none'].includes(b.token_endpoint_auth_method) ? b.token_endpoint_auth_method : 'client_secret_basic';
+    const reqMethod = Array.isArray(b.token_endpoint_auth_method) ? b.token_endpoint_auth_method[0] : b.token_endpoint_auth_method;
+    const authMethod = ['client_secret_basic', 'client_secret_post', 'none'].includes(reqMethod) ? reqMethod : 'none';
     const clientId = 'dc-' + crypto.randomBytes(12).toString('hex');
     const secret = authMethod === 'none' ? null : crypto.randomBytes(32).toString('base64url');
+    const scope = String(b.scope || BRIDGE_SCOPES.join(' ')).split(/\s+/).filter(s => BRIDGE_SCOPES.includes(s)).join(' ') || BRIDGE_SCOPES.join(' ');
     db.prepare('INSERT INTO oauth_clients(client_id,secret_hash,name,redirect_uris,auth_method) VALUES(?,?,?,?,?)')
       .run(clientId, secret ? sha256hex(secret) : null, cleanHeader(b.client_name, 120) || 'Connector', JSON.stringify(uris), authMethod);
     bridgeAudit(null, clientId, method, p, 'register', 201);
-    return sendJSON(res, 201, { client_id: clientId, ...(secret ? { client_secret: secret } : {}),
+    return sendJSON(res, 201, { client_id: clientId, ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
       client_id_issued_at: Math.floor(Date.now() / 1000), redirect_uris: uris,
       grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
-      token_endpoint_auth_method: authMethod, client_name: cleanHeader(b.client_name, 120) || 'Connector' });
+      token_endpoint_auth_method: authMethod, client_name: cleanHeader(b.client_name, 120) || 'Connector',
+      application_type: 'web', scope });
   }
   if (method === 'GET' && p === '/oauth/authorize') {
     const q = u.searchParams;
@@ -957,6 +960,7 @@ async function handleOAuth(req, res, u, p, method) {
     const uris = JSON.parse(client.redirect_uris || '[]');
     if (!uris.includes(redirectUri)) return page('Connector error', '<h1>Bad redirect</h1><p>The redirect address does not match the registered connector. Start again from Muse.</p>', 400);
     if (q.get('response_type') !== 'code') return page('Connector error', '<h1>Unsupported request</h1><p>Only authorization-code connections are supported.</p>', 400);
+    if (!q.get('code_challenge') || q.get('code_challenge_method') !== 'S256') return page('Connector error', '<h1>Unsupported request</h1><p>PKCE (S256) is required for this connection. Start again from Muse.</p>', 400);
     const user = getOrCreateUser(req, res);
     if (!user.google_sub || !isOwner(user)) {
       return page('Sign in first', `<h1>Connect ${esc(client.name || 'your assistant')}</h1><p>First sign in to Deep Current with the owner Google account, then open this connection link again.</p><p><a href="/" style="color:#7fd0ff">Open Deep Current and sign in</a></p>`);
@@ -1013,11 +1017,11 @@ async function handleOAuth(req, res, u, p, method) {
       if (row) db.prepare('DELETE FROM oauth_codes WHERE code_hash=?').run(row.code_hash);
       if (!row || row.client_id !== client.client_id || row.expires_at < Date.now() || row.redirect_uri !== String(b.redirect_uri || ''))
         return sendJSON(res, 400, { error: 'invalid_grant' });
-      if (row.code_challenge) {
+      {
         const verifier = String(b.code_verifier || '');
-        const calc = row.code_challenge_method === 'plain' ? verifier
-          : crypto.createHash('sha256').update(verifier).digest('base64url');
-        if (!verifier || !timingEq(calc, row.code_challenge)) return sendJSON(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed.' });
+        const calc = crypto.createHash('sha256').update(verifier).digest('base64url');
+        if (!row.code_challenge || row.code_challenge_method !== 'S256' || !verifier || !timingEq(calc, row.code_challenge))
+          return sendJSON(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed.' });
       }
       bridgeAudit(row.user_id, client.client_id, method, p, 'token-issued', 200);
       return sendJSON(res, 200, issueBridgeTokens(row.user_id, client.client_id, row.scope));

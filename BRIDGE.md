@@ -68,7 +68,7 @@ authorization_url `https://deep-current.onrender.com/oauth/authorize`,
 token_url `https://deep-current.onrender.com/oauth/token`,
 registration_url `https://deep-current.onrender.com/oauth/register`,
 revoke_url `https://deep-current.onrender.com/oauth/revoke`,
-token_endpoint_auth_method `client_secret_basic`,
+token_endpoint_auth_method `none` (public client, PKCE S256 mandatory; no client secret exists to enter),
 scopes `bridge:read bridge:prepare`.
 Don taps the connect card, approves on the Deep Current consent page
 (choose **Always allow** where offered), and Rumi calls the bridge through
