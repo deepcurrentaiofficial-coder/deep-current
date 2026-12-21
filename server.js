@@ -793,7 +793,7 @@ function serveFile(req, res, file, code = 200) {
   if (!st || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Content-Length': 9 }); res.end('Not found'); return; }
   const ext = path.extname(file);
   const versioned = /[?&]v=/.test(req.url || '');
-  const cache = (ext === '.html' || path.basename(file) === 'sw.js') ? 'no-cache'
+  const cache = (ext === '.html' || ['sw.js', 'robots.txt', 'sitemap.xml', 'llms.txt'].includes(path.basename(file))) ? 'no-cache'
     : versioned ? 'public, max-age=31536000, immutable'
     : 'public, max-age=86400, stale-while-revalidate=604800';
   const etag = '"' + st.size.toString(36) + '-' + Math.floor(st.mtimeMs).toString(36) + '"';
