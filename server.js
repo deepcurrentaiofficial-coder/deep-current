@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY, user_id TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS business_profile (user_id TEXT PRIMARY KEY, business_name TEXT NOT NULL DEFAULT '', review_link TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS business_agents (user_id TEXT NOT NULL, agent_key TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL DEFAULT 'daily', config TEXT NOT NULL DEFAULT '{}', last_run_at TEXT, next_run_at TEXT, name TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '🤖', description TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'task', is_preset INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, agent_key));
 CREATE TABLE IF NOT EXISTS agent_runs (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, agent_key TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'manual', checked INTEGER NOT NULL DEFAULT 0, prepared INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', draft_ids TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, secret_hash TEXT, name TEXT NOT NULL DEFAULT '', redirect_uris TEXT NOT NULL DEFAULT '[]', auth_method TEXT NOT NULL DEFAULT 'client_secret_basic', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS oauth_codes (code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', code_challenge TEXT, code_challenge_method TEXT, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS bridge_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'access', scope TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')), last_used_at TEXT);
+CREATE TABLE IF NOT EXISTS bridge_audit (id TEXT PRIMARY KEY, user_id TEXT, client_id TEXT, method TEXT NOT NULL, path TEXT NOT NULL, action TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS business_documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_id TEXT, kind TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', line_items TEXT NOT NULL DEFAULT '[]', total_cents INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', due_date TEXT, notes TEXT NOT NULL DEFAULT '', sent_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
 // referral columns on older DBs
@@ -782,6 +786,352 @@ setInterval(()=>{
   }catch(e){ console.error('agent scheduler tick failed',e.message); }
 },15*60*1000).unref?.();
 
+
+// ---------- Rumi connector bridge (OAuth 2.0 + prepare-only API) ----------
+// Lets Don's Muse assistant (Rumi) work alongside Deep Current through a
+// proper connector: OAuth authorization-code flow with dynamic client
+// registration, so Don approves once with a tap and the credential lives in
+// Muse's Secure Vault. No shared secret is ever pasted anywhere: tokens are
+// issued by this server, stored only as SHA-256 hashes, expire, and can be
+// revoked. Fail closed: no valid token, no access. Prepare-only: the bridge
+// can read summaries/activity, create/run background agents, and prepare
+// drafts. It has NO send/approve endpoint and NO payment actions; nothing
+// sends without the owner approving the exact draft in Deep Current.
+const BRIDGE_SCOPES = ['bridge:read', 'bridge:prepare'];
+const BRIDGE_DISABLED = () => process.env.BRIDGE_DISABLED === '1';
+const sha256hex = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
+function timingEq(a, b) {
+  const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+// Simple in-memory rate limits (per key, sliding minute).
+const bridgeRate = new Map();
+function bridgeRateOk(key, limit) {
+  const now = Date.now();
+  const arr = (bridgeRate.get(key) || []).filter(t => now - t < 60000);
+  if (arr.length >= limit) { bridgeRate.set(key, arr); return false; }
+  arr.push(now); bridgeRate.set(key, arr);
+  if (bridgeRate.size > 5000) bridgeRate.clear();
+  return true;
+}
+function bridgeAudit(userId, clientId, method, pathName, action, status) {
+  try {
+    db.prepare('INSERT INTO bridge_audit(id,user_id,client_id,method,path,action,status) VALUES(?,?,?,?,?,?,?)')
+      .run(uid(), userId || null, clientId || null, method, String(pathName).slice(0, 200), String(action || '').slice(0, 120), status);
+    db.prepare('DELETE FROM bridge_audit WHERE id NOT IN (SELECT id FROM bridge_audit ORDER BY created_at DESC LIMIT 500)').run();
+  } catch (e) { console.error('bridge audit failed', e.message); }
+}
+function readRawBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', c => { data += c; if (data.length > 200000) req.destroy(); });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+async function readFormOrJson(req) {
+  const raw = await readRawBody(req);
+  const ct = String(req.headers['content-type'] || '');
+  if (ct.includes('application/json')) { try { return JSON.parse(raw || '{}'); } catch { return {}; } }
+  const out = {};
+  for (const [k, v] of new URLSearchParams(raw)) out[k] = v;
+  return out;
+}
+function validRedirectUri(uri) {
+  try {
+    const u = new URL(String(uri));
+    if (u.hash) return false;
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname)) return true;
+    return false;
+  } catch { return false; }
+}
+function bridgeClientAuth(req, body) {
+  let clientId = body.client_id || null, secret = body.client_secret || null;
+  const auth = String(req.headers.authorization || '');
+  if (auth.startsWith('Basic ')) {
+    try {
+      const dec = Buffer.from(auth.slice(6), 'base64').toString('utf8');
+      const i = dec.indexOf(':');
+      if (i > 0) { clientId = decodeURIComponent(dec.slice(0, i)); secret = decodeURIComponent(dec.slice(i + 1)); }
+    } catch {}
+  }
+  if (!clientId) return null;
+  const client = db.prepare('SELECT * FROM oauth_clients WHERE client_id=?').get(String(clientId));
+  if (!client) return null;
+  if (client.auth_method !== 'none') {
+    if (!secret || !client.secret_hash || !timingEq(sha256hex(secret), client.secret_hash)) return null;
+  }
+  return client;
+}
+function issueBridgeTokens(userId, clientId, scope) {
+  const access = 'dcb_' + crypto.randomBytes(32).toString('base64url');
+  const refresh = 'dcbr_' + crypto.randomBytes(32).toString('base64url');
+  const now = Date.now();
+  db.prepare("INSERT INTO bridge_tokens(token_hash,user_id,client_id,kind,scope,expires_at) VALUES(?,?,?,'access',?,?)")
+    .run(sha256hex(access), userId, clientId, scope, now + 7 * 86400000);
+  db.prepare("INSERT INTO bridge_tokens(token_hash,user_id,client_id,kind,scope,expires_at) VALUES(?,?,?,'refresh',?,?)")
+    .run(sha256hex(refresh), userId, clientId, scope, now + 90 * 86400000);
+  return { access_token: access, token_type: 'Bearer', expires_in: 7 * 86400, refresh_token: refresh, scope };
+}
+function bridgeAuth(req) {
+  if (BRIDGE_DISABLED()) return null;
+  const auth = String(req.headers.authorization || '');
+  if (!auth.startsWith('Bearer ')) return null;
+  const row = db.prepare("SELECT * FROM bridge_tokens WHERE token_hash=? AND kind='access' AND revoked=0").get(sha256hex(auth.slice(7).trim()));
+  if (!row || row.expires_at < Date.now()) return null;
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
+  if (!user) return null;
+  db.prepare("UPDATE bridge_tokens SET last_used_at=datetime('now') WHERE token_hash=?").run(row.token_hash);
+  return { user, clientId: row.client_id, scope: row.scope };
+}
+function bridgeSummary(user) {
+  const customers = customerList(user.id);
+  const due = customers.filter(c => c.next_followup_date && c.next_followup_date <= nyDay() && !['paid', 'lost'].includes(c.status));
+  const docs = docList(user.id);
+  const openDocs = docs.filter(d => ['sent', 'overdue', 'draft', 'accepted'].includes(d.display_status));
+  const unpaid = docs.filter(d => d.kind === 'invoice' && ['sent', 'overdue'].includes(d.display_status));
+  const pending = db.prepare("SELECT id,kind,payload,created_at FROM drafts WHERE user_id=? AND status='pending' ORDER BY created_at DESC LIMIT 20").all(user.id);
+  const agents = agentList(user.id);
+  return {
+    account: { email: user.email, name: user.name, premium: !!user.premium, googleLinked: !!user.google_sub },
+    profile: bizProfile(user.id),
+    team: teamList(user.id),
+    customers: { total: customers.length, dueCount: due.length,
+      due: due.slice(0, 20).map(c => ({ id: c.id, name: c.name, email: c.email, status: c.status, next_followup_date: c.next_followup_date, notes: String(c.notes || '').slice(0, 300) })) },
+    documents: { open: openDocs.slice(0, 20).map(d => ({ id: d.id, kind: d.kind, number: d.number, title: d.title, total: d.total, status: d.display_status, due_date: d.due_date, customer: d.customer_name || '' })),
+      unpaidInvoiceCount: unpaid.length, unpaidTotal: money(unpaid.reduce((a, d) => a + d.total_cents, 0)) },
+    agents: agents.map(a => ({ key: a.key, name: a.name, kind: a.kind, enabled: a.enabled, schedule: a.schedule, last_run_at: a.last_run_at, next_run_at: a.next_run_at })),
+    pendingDrafts: pending.map(r => {
+      let preview = null;
+      try { const pl = JSON.parse(r.payload); preview = ['team_email', 'meeting', ...BIZ_EMAIL_KINDS].includes(r.kind) ? businessDraftPreview(r.kind, pl) : { kind: r.kind, title: pl.title || '', caption: pl.caption || '', body: String(pl.body || '').slice(0, 1000) }; } catch {}
+      return { id: r.id, kind: r.kind, created_at: r.created_at, preview };
+    }),
+    activity: agentActivity(user.id).slice(0, 10),
+    rules: 'Prepare-only bridge: drafts wait for owner approval in Deep Current. Nothing sends from the bridge. No payment actions exist on the bridge.',
+  };
+}
+async function handleOAuth(req, res, u, p, method) {
+  if (BRIDGE_DISABLED()) return sendJSON(res, 503, { error: 'temporarily_unavailable', error_description: 'Connector bridge is disabled.' });
+  if (method === 'GET' && p === '/.well-known/oauth-authorization-server') {
+    return sendJSON(res, 200, {
+      issuer: PUBLIC_URL,
+      authorization_endpoint: PUBLIC_URL + '/oauth/authorize',
+      token_endpoint: PUBLIC_URL + '/oauth/token',
+      registration_endpoint: PUBLIC_URL + '/oauth/register',
+      revocation_endpoint: PUBLIC_URL + '/oauth/revoke',
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
+      scopes_supported: BRIDGE_SCOPES,
+    });
+  }
+  if (method === 'POST' && p === '/oauth/register') {
+    if (!bridgeRateOk('register:' + (req.socket.remoteAddress || ''), 10)) return sendJSON(res, 429, { error: 'rate_limited' });
+    const b = await readFormOrJson(req);
+    const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
+    if (!uris.length || uris.length > 5 || !uris.every(validRedirectUri))
+      return sendJSON(res, 400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris must be https URLs (http only for localhost).' });
+    const authMethod = ['client_secret_basic', 'client_secret_post', 'none'].includes(b.token_endpoint_auth_method) ? b.token_endpoint_auth_method : 'client_secret_basic';
+    const clientId = 'dc-' + crypto.randomBytes(12).toString('hex');
+    const secret = authMethod === 'none' ? null : crypto.randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO oauth_clients(client_id,secret_hash,name,redirect_uris,auth_method) VALUES(?,?,?,?,?)')
+      .run(clientId, secret ? sha256hex(secret) : null, cleanHeader(b.client_name, 120) || 'Connector', JSON.stringify(uris), authMethod);
+    bridgeAudit(null, clientId, method, p, 'register', 201);
+    return sendJSON(res, 201, { client_id: clientId, ...(secret ? { client_secret: secret } : {}),
+      client_id_issued_at: Math.floor(Date.now() / 1000), redirect_uris: uris,
+      grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+      token_endpoint_auth_method: authMethod, client_name: cleanHeader(b.client_name, 120) || 'Connector' });
+  }
+  if (method === 'GET' && p === '/oauth/authorize') {
+    const q = u.searchParams;
+    const client = db.prepare('SELECT * FROM oauth_clients WHERE client_id=?').get(q.get('client_id') || '');
+    const redirectUri = q.get('redirect_uri') || '';
+    const page = (title, bodyHtml, code = 200) => {
+      const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — Deep Current</title><style>body{font-family:system-ui,sans-serif;background:#06283f;color:#eaf6ff;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:20px}.card{background:#0a3552;border:1px solid #1d5a85;border-radius:16px;padding:28px;max-width:440px;width:100%}h1{font-size:22px;margin:0 0 12px}p{line-height:1.55;color:#c7e3f5}button{font-size:16px;padding:12px 22px;border-radius:10px;border:0;cursor:pointer;margin-right:10px}.ok{background:#1db954;color:#fff}.no{background:transparent;color:#c7e3f5;border:1px solid #1d5a85}ul{color:#c7e3f5;line-height:1.6}</style></head><body><div class="card">${bodyHtml}</div></body></html>`;
+      res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(html) });
+      return res.end(html);
+    };
+    if (!client) return page('Connector error', '<h1>Unknown connector</h1><p>This connection request is not recognized. Start again from Muse.</p>', 400);
+    const uris = JSON.parse(client.redirect_uris || '[]');
+    if (!uris.includes(redirectUri)) return page('Connector error', '<h1>Bad redirect</h1><p>The redirect address does not match the registered connector. Start again from Muse.</p>', 400);
+    if (q.get('response_type') !== 'code') return page('Connector error', '<h1>Unsupported request</h1><p>Only authorization-code connections are supported.</p>', 400);
+    const user = getOrCreateUser(req, res);
+    if (!user.google_sub || !isOwner(user)) {
+      return page('Sign in first', `<h1>Connect ${esc(client.name || 'your assistant')}</h1><p>First sign in to Deep Current with the owner Google account, then open this connection link again.</p><p><a href="/" style="color:#7fd0ff">Open Deep Current and sign in</a></p>`);
+    }
+    const scope = (q.get('scope') || BRIDGE_SCOPES.join(' ')).split(/\s+/).filter(s => BRIDGE_SCOPES.includes(s)).join(' ') || BRIDGE_SCOPES.join(' ');
+    const nonce = crypto.randomBytes(24).toString('hex');
+    db.prepare('INSERT INTO oauth_states(state,provider,created_at) VALUES(?,?,?)').run(nonce, 'bridge_consent', Date.now());
+    const fields = { client_id: client.client_id, redirect_uri: redirectUri, scope, state: q.get('state') || '',
+      code_challenge: q.get('code_challenge') || '', code_challenge_method: q.get('code_challenge_method') || '', nonce };
+    const hidden = Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join('');
+    return page('Connect your assistant', `<h1>Connect ${esc(client.name || 'your assistant')} to Deep Current?</h1>
+      <p>Signed in as <b>${esc(user.email || '')}</b>. This lets your assistant work alongside Deep Current:</p>
+      <ul><li>Read your business summary, agents, pending drafts and activity</li>
+      <li>Create and run background agents (they only prepare drafts)</li>
+      <li>Prepare email/meeting drafts for your approval</li></ul>
+      <p><b>It can never send anything or take payments.</b> Every draft still needs your approval in Deep Current. You can disconnect any time.</p>
+      <form method="POST" action="/oauth/authorize">${hidden}
+      <button class="ok" name="decision" value="approve" type="submit">Approve</button>
+      <button class="no" name="decision" value="deny" type="submit">Deny</button></form>`);
+  }
+  if (method === 'POST' && p === '/oauth/authorize') {
+    const b = await readFormOrJson(req);
+    const nonceRow = db.prepare("SELECT * FROM oauth_states WHERE state=? AND provider='bridge_consent'").get(String(b.nonce || ''));
+    if (nonceRow) db.prepare('DELETE FROM oauth_states WHERE state=?').run(String(b.nonce));
+    if (!nonceRow || Date.now() - nonceRow.created_at > 10 * 60000) return sendJSON(res, 400, { error: 'invalid_request', error_description: 'Consent expired. Start again from Muse.' });
+    const client = db.prepare('SELECT * FROM oauth_clients WHERE client_id=?').get(String(b.client_id || ''));
+    const redirectUri = String(b.redirect_uri || '');
+    if (!client || !JSON.parse(client.redirect_uris || '[]').includes(redirectUri)) return sendJSON(res, 400, { error: 'invalid_request' });
+    const user = getOrCreateUser(req, res);
+    const back = new URL(redirectUri);
+    if (b.state) back.searchParams.set('state', String(b.state));
+    if (b.decision !== 'approve' || !user.google_sub || !isOwner(user)) {
+      back.searchParams.set('error', 'access_denied');
+      bridgeAudit(user.id, client.client_id, method, p, 'authorize-denied', 302);
+      res.writeHead(302, { Location: back.toString(), 'Cache-Control': 'no-store' }); return res.end();
+    }
+    const scope = String(b.scope || '').split(/\s+/).filter(s => BRIDGE_SCOPES.includes(s)).join(' ') || BRIDGE_SCOPES.join(' ');
+    const code = crypto.randomBytes(32).toString('base64url');
+    db.prepare('INSERT INTO oauth_codes(code_hash,client_id,user_id,redirect_uri,scope,code_challenge,code_challenge_method,expires_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(sha256hex(code), client.client_id, user.id, redirectUri, scope,
+        b.code_challenge ? String(b.code_challenge) : null,
+        b.code_challenge_method ? String(b.code_challenge_method) : null, Date.now() + 5 * 60000);
+    bridgeAudit(user.id, client.client_id, method, p, 'authorize-approved', 302);
+    back.searchParams.set('code', code);
+    res.writeHead(302, { Location: back.toString(), 'Cache-Control': 'no-store' }); return res.end();
+  }
+  if (method === 'POST' && p === '/oauth/token') {
+    if (!bridgeRateOk('token:' + (req.socket.remoteAddress || ''), 30)) return sendJSON(res, 429, { error: 'rate_limited' });
+    const b = await readFormOrJson(req);
+    const client = bridgeClientAuth(req, b);
+    if (!client) { bridgeAudit(null, null, method, p, 'token-client-auth-failed', 401); return sendJSON(res, 401, { error: 'invalid_client' }); }
+    if (b.grant_type === 'authorization_code') {
+      const row = db.prepare('SELECT * FROM oauth_codes WHERE code_hash=?').get(sha256hex(String(b.code || '')));
+      if (row) db.prepare('DELETE FROM oauth_codes WHERE code_hash=?').run(row.code_hash);
+      if (!row || row.client_id !== client.client_id || row.expires_at < Date.now() || row.redirect_uri !== String(b.redirect_uri || ''))
+        return sendJSON(res, 400, { error: 'invalid_grant' });
+      if (row.code_challenge) {
+        const verifier = String(b.code_verifier || '');
+        const calc = row.code_challenge_method === 'plain' ? verifier
+          : crypto.createHash('sha256').update(verifier).digest('base64url');
+        if (!verifier || !timingEq(calc, row.code_challenge)) return sendJSON(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed.' });
+      }
+      bridgeAudit(row.user_id, client.client_id, method, p, 'token-issued', 200);
+      return sendJSON(res, 200, issueBridgeTokens(row.user_id, client.client_id, row.scope));
+    }
+    if (b.grant_type === 'refresh_token') {
+      const row = db.prepare("SELECT * FROM bridge_tokens WHERE token_hash=? AND kind='refresh' AND revoked=0").get(sha256hex(String(b.refresh_token || '')));
+      if (!row || row.client_id !== client.client_id || row.expires_at < Date.now()) return sendJSON(res, 400, { error: 'invalid_grant' });
+      db.prepare('UPDATE bridge_tokens SET revoked=1 WHERE token_hash=?').run(row.token_hash);
+      bridgeAudit(row.user_id, client.client_id, method, p, 'token-refreshed', 200);
+      return sendJSON(res, 200, issueBridgeTokens(row.user_id, client.client_id, row.scope));
+    }
+    return sendJSON(res, 400, { error: 'unsupported_grant_type' });
+  }
+  if (method === 'POST' && p === '/oauth/revoke') {
+    const b = await readFormOrJson(req);
+    const client = bridgeClientAuth(req, b);
+    if (!client) return sendJSON(res, 401, { error: 'invalid_client' });
+    const row = db.prepare('SELECT * FROM bridge_tokens WHERE token_hash=? AND client_id=?').get(sha256hex(String(b.token || '')), client.client_id);
+    if (row) {
+      db.prepare('UPDATE bridge_tokens SET revoked=1 WHERE user_id=? AND client_id=?').run(row.user_id, client.client_id);
+      bridgeAudit(row.user_id, client.client_id, method, p, 'revoked', 200);
+    }
+    return sendJSON(res, 200, { ok: true });
+  }
+  return sendJSON(res, 404, { error: 'not_found' });
+}
+async function handleBridge(req, res, u, p, method) {
+  const seg = p.split('/').filter(Boolean); // ['api','bridge',...]
+  const auth = bridgeAuth(req);
+  if (!auth) { bridgeAudit(null, null, method, p, 'unauthenticated', 401); return sendJSON(res, 401, { error: 'unauthorized', error_description: 'Connect Deep Current in Muse first, then retry.' }); }
+  if (!bridgeRateOk('bridge:' + auth.clientId + ':' + auth.user.id, 120)) {
+    bridgeAudit(auth.user.id, auth.clientId, method, p, 'rate-limited', 429);
+    return sendJSON(res, 429, { error: 'rate_limited', error_description: 'Bridge limit is 120 calls per minute.' });
+  }
+  const user = auth.user;
+  const done = (code, obj, action) => { bridgeAudit(user.id, auth.clientId, method, p, action, code); return sendJSON(res, code, obj); };
+  const needPrepare = () => auth.scope.split(/\s+/).includes('bridge:prepare');
+  try {
+    if (method === 'GET' && p === '/api/bridge/status') {
+      const s = bridgeSummary(user);
+      return done(200, { ok: true, service: 'Deep Current', bridge: 'rumi-connector', version: 1,
+        models: 'GPT-OSS 120B/20B (honestly labeled)', premium: '$4.99/month or $49.99/year',
+        account: s.account, agents: s.agents.length, pendingDrafts: s.pendingDrafts.length,
+        dueFollowups: s.customers.dueCount, unpaidInvoices: s.documents.unpaidInvoiceCount,
+        unpaidTotal: s.documents.unpaidTotal, rules: s.rules }, 'status');
+    }
+    if (method === 'GET' && p === '/api/bridge/business/summary') return done(200, bridgeSummary(user), 'business-summary');
+    if (method === 'GET' && p === '/api/bridge/agents') return done(200, { agents: agentList(user.id), activity: agentActivity(user.id) }, 'agents-list');
+    if (method === 'POST' && p === '/api/bridge/agents') {
+      if (!needPrepare()) return done(403, { error: 'insufficient_scope' }, 'agents-create-denied');
+      const b = await readBody(req);
+      const out = createAgent(user, { name: b.name, purpose: b.purpose || b.description, kind: b.kind || inferAgentKind(b.purpose || b.description || ''), schedule: b.schedule, config: b.config });
+      if (out.error) return done(400, { error: out.error }, 'agents-create-invalid');
+      return done(200, { ok: true, agent: out.agent, count: out.count, message: 'Agent created. It only prepares drafts/tasks for owner approval — nothing sends on its own.' }, 'agents-create');
+    }
+    if (method === 'POST' && p === '/api/bridge/agents/run') {
+      if (!needPrepare()) return done(403, { error: 'insufficient_scope' }, 'agents-run-denied');
+      const b = await readBody(req);
+      const all = agentList(user.id);
+      const keys = b.agentKey === 'all' ? all.filter(a => a.enabled).map(a => a.key) : [String(b.agentKey || '')];
+      if (!keys.length || keys.some(k => !all.find(a => a.key === k))) return done(400, { error: 'Pick an agent to run (agentKey or "all").' }, 'agents-run-invalid');
+      const runs = keys.map(k => runAgent(user, k, 'rumi-bridge'));
+      return done(200, { ok: true, runs, message: 'Agents finished. Drafts are waiting for owner approval in Deep Current — nothing was sent.' }, 'agents-run');
+    }
+    if (method === 'GET' && p === '/api/bridge/drafts') return done(200, { drafts: bridgeSummary(user).pendingDrafts }, 'drafts-list');
+    if (method === 'POST' && p === '/api/bridge/drafts') {
+      if (!needPrepare()) return done(403, { error: 'insufficient_scope' }, 'drafts-create-denied');
+      const b = await readBody(req);
+      if (b.kind === 'task') {
+        const title = cleanHeader(b.title, 160), bodyText = String(b.body || '').slice(0, 4000);
+        if (!title || !bodyText.trim()) return done(400, { error: 'Give the task draft a title and body.' }, 'drafts-create-invalid');
+        const id = uid();
+        db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id, user.id, 'agent_task',
+          JSON.stringify({ title, body: bodyText + '\n\nPrepared via the Rumi connector for owner review. Nothing has been sent to anyone.', agentKey: 'rumi-bridge' }));
+        return done(200, { ok: true, draftId: id, message: 'Task draft prepared for owner review. Nothing was sent.' }, 'drafts-create-task');
+      }
+      const kind = b.kind === 'meeting' ? 'meeting' : 'team_email';
+      let recipients = parseRecipients(b.recipients);
+      if (b.toTeam) { const seen = new Set(recipients.map(r => r.email)); for (const t of teamList(user.id)) if (!seen.has(t.email)) recipients.push({ email: t.email, name: t.name }); recipients = recipients.slice(0, 50); }
+      if (!recipients.length) return done(400, { error: 'Pick at least one recipient (recipients or toTeam).' }, 'drafts-create-invalid');
+      let payload;
+      if (kind === 'meeting') {
+        const title = cleanHeader(b.title, 200);
+        const start = new Date(b.startISO || b.start || '');
+        if (!title || isNaN(start)) return done(400, { error: 'Give the meeting a title and a valid startISO.' }, 'drafts-create-invalid');
+        const durMin = Math.min(480, Math.max(5, Number(b.durationMin) || 60));
+        const end = b.endISO && !isNaN(new Date(b.endISO)) ? new Date(b.endISO) : new Date(start.getTime() + durMin * 60000);
+        if (end <= start) return done(400, { error: 'Meeting end must be after the start.' }, 'drafts-create-invalid');
+        const tz = cleanHeader(b.tz, 60) || 'America/New_York';
+        const location = cleanHeader(b.location, 200), agenda = String(b.agenda || '').slice(0, 4000);
+        const ann = meetingAnnouncement({ title, startISO: start.toISOString(), endISO: end.toISOString(), tz, location, agenda, senderName: user.name || '' });
+        payload = { title, startISO: start.toISOString(), endISO: end.toISOString(), tz, location, agenda, recipients,
+          emailSubject: cleanHeader(b.emailSubject, 300) || ann.subject, emailBody: String(b.emailBody || ann.body).slice(0, 8000), source: 'rumi-bridge' };
+      } else {
+        const subject = cleanHeader(b.subject, 300), bodyText = String(b.body || '').slice(0, 8000);
+        if (!subject || !bodyText.trim()) return done(400, { error: 'Give the email a subject and body.' }, 'drafts-create-invalid');
+        payload = { subject, body: bodyText, recipients, template: 'rumi-bridge', source: 'rumi-bridge' };
+      }
+      const id = uid();
+      db.prepare('INSERT INTO drafts(id,user_id,kind,payload) VALUES(?,?,?,?)').run(id, user.id, kind, JSON.stringify(payload));
+      return done(200, { ok: true, draftId: id, preview: businessDraftPreview(kind, payload),
+        message: 'Draft prepared. Nothing has been sent — the owner approves the exact draft in Deep Current to send.' }, 'drafts-create');
+    }
+    if (method === 'GET' && p === '/api/bridge/activity') {
+      const audit = db.prepare('SELECT method,path,action,status,created_at FROM bridge_audit WHERE user_id=? ORDER BY created_at DESC LIMIT 30').all(user.id);
+      return done(200, { agentActivity: agentActivity(user.id), bridgeAudit: audit }, 'activity');
+    }
+    return done(404, { error: 'not_found', endpoints: ['GET /api/bridge/status', 'GET /api/bridge/business/summary', 'GET /api/bridge/agents', 'POST /api/bridge/agents', 'POST /api/bridge/agents/run', 'GET /api/bridge/drafts', 'POST /api/bridge/drafts', 'GET /api/bridge/activity'] }, 'not-found');
+  } catch (e) {
+    console.error('bridge error', e);
+    return done(500, { error: 'bridge_error' }, 'error');
+  }
+}
+
 // ---------- static ----------
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
@@ -1094,6 +1444,10 @@ const server = http.createServer(async (req, res) => {
       } catch { res.writeHead(302, { Location: '/?auth_error=' + encodeURIComponent(provider + ' sign-in failed.') }); return res.end(); }
       res.writeHead(302, { Location: '/?signed_in=1' }); return res.end();
     }
+
+    // Rumi connector: OAuth + bridge API (bearer-token auth, no guest session)
+    if (p.startsWith('/oauth/') || p === '/.well-known/oauth-authorization-server') return handleOAuth(req, res, u, p, method);
+    if (p.startsWith('/api/bridge/')) return handleBridge(req, res, u, p, method);
 
     // ---- API ----
     if (p.startsWith('/api/')) {
@@ -1921,7 +2275,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare('DELETE FROM referrals WHERE referred_user_id=? OR referrer_user_id=?').run(id, id);
         db.prepare('DELETE FROM referral_codes WHERE user_id=?').run(id);
         db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-        db.prepare('DELETE FROM users WHERE id=?').run(id);
+        db.prepare('DELETE FROM bridge_tokens WHERE user_id=?').run(id); db.prepare('DELETE FROM oauth_codes WHERE user_id=?').run(id); db.prepare('DELETE FROM users WHERE id=?').run(id);
         res.setHeader('Set-Cookie', 'dc_session=; HttpOnly; Path=/; Max-Age=0');
         return sendJSON(res, 200, { ok: true, message: 'Your account and its chats, memories, goals, reminders, saved links and connected tokens were deleted. Premium billing is cancelled separately in Google Play or Stripe.' });
       }
