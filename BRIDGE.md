@@ -71,6 +71,13 @@ revoke_url `https://deep-current.onrender.com/oauth/revoke`,
 token_endpoint_auth_method `none` (public client, PKCE S256 mandatory; no client secret exists to enter),
 scopes `bridge:read bridge:prepare`.
 Don taps the connect card, approves on the Deep Current consent page
-(choose **Always allow** where offered), and Rumi calls the bridge through
+(choose **Always allow** where offered). The server also seeds a pre-registered public client,
+`deep-current-muse-connector` (client IDs are not secrets; PKCE S256, the
+exact Muse callback redirect, and owner-only consent provide the security),
+so activation never requires registering an app or pasting credentials. If a
+manual sheet ever asks for a Client ID, that exact value is the one to enter;
+there is no client secret. Dynamic registration responses are RFC
+7591-complete, including `registration_access_token` and
+`registration_client_uri`. Rumi calls the bridge through
 the helper at
 `~/workspace/custom-connectors/custom.deep-current/bin/deep_current.py`.

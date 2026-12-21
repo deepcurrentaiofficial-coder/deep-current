@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS bridge_audit (id TEXT PRIMARY KEY, user_id TEXT, clie
 CREATE TABLE IF NOT EXISTS business_documents (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_id TEXT, kind TEXT NOT NULL, number TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', line_items TEXT NOT NULL DEFAULT '[]', total_cents INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', due_date TEXT, notes TEXT NOT NULL DEFAULT '', sent_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
 // referral columns on older DBs
-for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"]]) {
+for (const [t,c,def] of [['premium_claims','amount_cents','INTEGER'],['premium_claims','referrer_user_id','TEXT'],['premium_claims','referral_code','TEXT'],['business_agents','name',"TEXT NOT NULL DEFAULT ''"],['business_agents','icon',"TEXT NOT NULL DEFAULT '🤖'"],['business_agents','description',"TEXT NOT NULL DEFAULT ''"],['business_agents','purpose',"TEXT NOT NULL DEFAULT ''"],['business_agents','kind',"TEXT NOT NULL DEFAULT 'task'"],['business_agents','is_preset','INTEGER NOT NULL DEFAULT 0'],['business_agents','created_at',"TEXT NOT NULL DEFAULT ''"],['oauth_clients','reg_token_hash','TEXT']]) {
   const cols = db.prepare(`PRAGMA table_info(${t})`).all().map(r=>r.name);
   if (!cols.includes(c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`);
 }
@@ -799,6 +799,27 @@ setInterval(()=>{
 // sends without the owner approving the exact draft in Deep Current.
 const BRIDGE_SCOPES = ['bridge:read', 'bridge:prepare'];
 const BRIDGE_DISABLED = () => process.env.BRIDGE_DISABLED === '1';
+// Pre-registered public client for Muse's connector. A client_id is not a
+// secret: security comes from PKCE (S256, mandatory), the exact redirect URI,
+// and owner-only consent. Seeding it means activation never depends on the
+// user registering an app or pasting credentials; dynamic registration below
+// remains available and preferred.
+const MUSE_CLIENT_ID = 'deep-current-muse-connector';
+const MUSE_REDIRECT_URIS = ['https://agent.meta.ai/api/hatch/oauth/callback'];
+function ensureMuseClient() {
+  try {
+    db.prepare(`INSERT INTO oauth_clients(client_id,secret_hash,name,redirect_uris,auth_method)
+      VALUES(?,NULL,'Muse',?,'none')
+      ON CONFLICT(client_id) DO UPDATE SET secret_hash=NULL, name='Muse',
+        redirect_uris=excluded.redirect_uris, auth_method='none'`)
+      .run(MUSE_CLIENT_ID, JSON.stringify(MUSE_REDIRECT_URIS));
+  } catch (e) { console.error('muse client seed failed', e.message); }
+}
+ensureMuseClient();
+function clientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket.remoteAddress || '';
+}
 const sha256hex = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 function timingEq(a, b) {
   const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
@@ -928,24 +949,46 @@ async function handleOAuth(req, res, u, p, method) {
     });
   }
   if (method === 'POST' && p === '/oauth/register') {
-    if (!bridgeRateOk('register:' + (req.socket.remoteAddress || ''), 10)) return sendJSON(res, 429, { error: 'rate_limited' });
+    if (!bridgeRateOk('register:' + clientIp(req), 30)) return sendJSON(res, 429, { error: 'rate_limited' });
     const b = await readFormOrJson(req);
-    const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
+    const uris = (Array.isArray(b.redirect_uris) ? b.redirect_uris : [b.redirect_uris].filter(Boolean)).map(String);
     if (!uris.length || uris.length > 5 || !uris.every(validRedirectUri))
       return sendJSON(res, 400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris must be https URLs (http only for localhost).' });
     const reqMethod = Array.isArray(b.token_endpoint_auth_method) ? b.token_endpoint_auth_method[0] : b.token_endpoint_auth_method;
     const authMethod = ['client_secret_basic', 'client_secret_post', 'none'].includes(reqMethod) ? reqMethod : 'none';
     const clientId = 'dc-' + crypto.randomBytes(12).toString('hex');
     const secret = authMethod === 'none' ? null : crypto.randomBytes(32).toString('base64url');
+    const regToken = crypto.randomBytes(32).toString('base64url');
     const scope = String(b.scope || BRIDGE_SCOPES.join(' ')).split(/\s+/).filter(s => BRIDGE_SCOPES.includes(s)).join(' ') || BRIDGE_SCOPES.join(' ');
-    db.prepare('INSERT INTO oauth_clients(client_id,secret_hash,name,redirect_uris,auth_method) VALUES(?,?,?,?,?)')
-      .run(clientId, secret ? sha256hex(secret) : null, cleanHeader(b.client_name, 120) || 'Connector', JSON.stringify(uris), authMethod);
+    const clientName = cleanHeader(b.client_name, 120) || 'Connector';
+    db.prepare('INSERT INTO oauth_clients(client_id,secret_hash,name,redirect_uris,auth_method,reg_token_hash) VALUES(?,?,?,?,?,?)')
+      .run(clientId, secret ? sha256hex(secret) : null, clientName, JSON.stringify(uris), authMethod, sha256hex(regToken));
     bridgeAudit(null, clientId, method, p, 'register', 201);
+    // RFC 7591-complete response, echoing registered metadata, so strict
+    // dynamic-registration clients accept it without manual fallback.
+    const echo = {};
+    for (const k of ['client_uri', 'logo_uri', 'tos_uri', 'policy_uri', 'jwks_uri', 'software_id', 'software_version'])
+      if (typeof b[k] === 'string' && b[k]) echo[k] = b[k].slice(0, 500);
+    if (Array.isArray(b.contacts)) echo.contacts = b.contacts.map(String).slice(0, 5);
     return sendJSON(res, 201, { client_id: clientId, ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
       client_id_issued_at: Math.floor(Date.now() / 1000), redirect_uris: uris,
       grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
-      token_endpoint_auth_method: authMethod, client_name: cleanHeader(b.client_name, 120) || 'Connector',
-      application_type: 'web', scope });
+      token_endpoint_auth_method: authMethod, client_name: clientName,
+      application_type: 'web', scope,
+      registration_access_token: regToken,
+      registration_client_uri: PUBLIC_URL + '/oauth/register/' + clientId, ...echo });
+  }
+  if (method === 'GET' && p.startsWith('/oauth/register/')) {
+    const cid = decodeURIComponent(p.slice('/oauth/register/'.length));
+    const client = db.prepare('SELECT * FROM oauth_clients WHERE client_id=?').get(cid);
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!client || !client.reg_token_hash || !bearer || !timingEq(sha256hex(bearer), client.reg_token_hash))
+      return sendJSON(res, 401, { error: 'invalid_token' });
+    return sendJSON(res, 200, { client_id: client.client_id, client_name: client.name,
+      redirect_uris: JSON.parse(client.redirect_uris || '[]'),
+      grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+      token_endpoint_auth_method: client.auth_method, application_type: 'web',
+      scope: BRIDGE_SCOPES.join(' '), registration_client_uri: PUBLIC_URL + '/oauth/register/' + client.client_id });
   }
   if (method === 'GET' && p === '/oauth/authorize') {
     const q = u.searchParams;
@@ -1008,7 +1051,7 @@ async function handleOAuth(req, res, u, p, method) {
     res.writeHead(302, { Location: back.toString(), 'Cache-Control': 'no-store' }); return res.end();
   }
   if (method === 'POST' && p === '/oauth/token') {
-    if (!bridgeRateOk('token:' + (req.socket.remoteAddress || ''), 30)) return sendJSON(res, 429, { error: 'rate_limited' });
+    if (!bridgeRateOk('token:' + clientIp(req), 60)) return sendJSON(res, 429, { error: 'rate_limited' });
     const b = await readFormOrJson(req);
     const client = bridgeClientAuth(req, b);
     if (!client) { bridgeAudit(null, null, method, p, 'token-client-auth-failed', 401); return sendJSON(res, 401, { error: 'invalid_client' }); }
