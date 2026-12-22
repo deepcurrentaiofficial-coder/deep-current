@@ -6,6 +6,18 @@ const STRIPE_LINKS = {
   yearly: 'https://buy.stripe.com/cNi4gz2F6erB7k5c5S4Vy09',
   once499: 'https://buy.stripe.com/bJe28r5Ri97h9sdc5S4Vy0a',
   once4999: 'https://buy.stripe.com/8x214ncfG3MXgUF1re4Vy0b',
+  undertow_monthly: 'https://buy.stripe.com/8x2fZh0wY2ITawh9XK4Vy0g',
+  undertow_yearly: 'https://buy.stripe.com/bJeeVdgvW97h5bXc5S4Vy0h',
+  surge_monthly: 'https://buy.stripe.com/28EdR96Vm3MX6g17PC4Vy0i',
+  surge_yearly: 'https://buy.stripe.com/bJe00j7Zq6Z9gUF9XK4Vy0j',
+  breaker_monthly: 'https://buy.stripe.com/9B6eVda7y0AL9sd1re4Vy0k',
+  breaker_yearly: 'https://buy.stripe.com/7sY5kD7ZqfvF1ZL0na4Vy0l',
+  high_tide_monthly: 'https://buy.stripe.com/28E7sLfrS83dgUF4Dq4Vy0m',
+  high_tide_yearly: 'https://buy.stripe.com/4gM14n6VmgzJfQBgm84Vy0n',
+  tsunami_monthly: 'https://buy.stripe.com/9B600jcfGgzJcEp0na4Vy0o',
+  tsunami_yearly: 'https://buy.stripe.com/00wfZh7Zq0AL1ZL7PC4Vy0p',
+  leviathan_monthly: 'https://buy.stripe.com/aFacN56VmgzJ8o99XK4Vy0q',
+  leviathan_yearly: 'https://buy.stripe.com/eVq28r0wY0ALawh1re4Vy0r',
 };
 function detectPlatform() {
   const q = new URLSearchParams(location.search);
@@ -1115,12 +1127,12 @@ function renderUpgrade(v) {
     <div class="paywall">
       <div class="plan"><b>Free</b><p class="muted">$0/month<br>15 messages/day<br>Standard speed<br>All five GPT-OSS presets</p></div>
       <div class="plan featured"><span class="tag">Start here</span><br><b>Premium</b><p class="muted">$4.99/month · $49.99/year<br><b>1,500 weekly work credits</b><br>First 1,000 on any preset, then Fast GPT-OSS 20B<br>Priority speed</p></div>
-      <div class="plan"><b>Undertow</b><p class="muted">$9.99/month · $99.99/year<br><b>3,000 weekly work credits</b><br>First 2,100 on any preset, then Fast GPT-OSS 20B<br>Faster priority speed</p><button disabled>Checkout opening soon</button></div>
-      <div class="plan"><b>Surge</b><p class="muted">$14.99/month · $149.99/year<br><b>4,500 weekly work credits</b><br>First 3,375 on any preset, then Fast GPT-OSS 20B<br>Higher priority speed</p><button disabled>Checkout opening soon</button></div>
-      <div class="plan"><b>Breaker</b><p class="muted">$24.99/month · $249.99/year<br><b>8,000 weekly work credits</b><br>First 6,000 on any preset, then Fast GPT-OSS 20B<br>Even higher priority speed</p><button disabled>Checkout opening soon</button></div>
-      <div class="plan"><b>High Tide</b><p class="muted">$39.99/month · $399.99/year<br><b>13,500 weekly work credits</b><br>First 10,125 on any preset, then Fast GPT-OSS 20B<br>Top priority speed</p><button disabled>Checkout opening soon</button></div>
-      <div class="plan"><b>Tsunami</b><p class="muted">$79.99/month · $799.99/year<br><b>24,000 weekly work credits</b><br>First 19,200 on any preset, then Fast GPT-OSS 20B<br>Elite priority speed</p><button disabled>Checkout opening soon</button></div>
-      <div class="plan"><b>Leviathan</b><p class="muted">$149.99/month · $1,499.99/year<br><b>48,000 weekly work credits</b><br>First 38,400 on any preset, then Fast GPT-OSS 20B<br>Maximum priority speed</p><button disabled>Checkout opening soon</button></div>
+      <div class="plan"><b>Undertow</b><p class="muted">$9.99/month · $99.99/year<br><b>3,000 weekly work credits</b><br>First 2,100 on any preset, then Fast GPT-OSS 20B<br>Faster priority speed</p><a href="${link(STRIPE_LINKS.undertow_monthly)}" target="_blank" rel="noopener">Subscribe — $9.99/mo</a> <a href="${link(STRIPE_LINKS.undertow_yearly)}" target="_blank" rel="noopener">$99.99/yr</a></div>
+      <div class="plan"><b>Surge</b><p class="muted">$14.99/month · $149.99/year<br><b>4,500 weekly work credits</b><br>First 3,375 on any preset, then Fast GPT-OSS 20B<br>Higher priority speed</p><a href="${link(STRIPE_LINKS.surge_monthly)}" target="_blank" rel="noopener">Subscribe — $14.99/mo</a> <a href="${link(STRIPE_LINKS.surge_yearly)}" target="_blank" rel="noopener">$149.99/yr</a></div>
+      <div class="plan"><b>Breaker</b><p class="muted">$24.99/month · $249.99/year<br><b>8,000 weekly work credits</b><br>First 6,000 on any preset, then Fast GPT-OSS 20B<br>Even higher priority speed</p><a href="${link(STRIPE_LINKS.breaker_monthly)}" target="_blank" rel="noopener">Subscribe — $24.99/mo</a> <a href="${link(STRIPE_LINKS.breaker_yearly)}" target="_blank" rel="noopener">$249.99/yr</a></div>
+      <div class="plan"><b>High Tide</b><p class="muted">$39.99/month · $399.99/year<br><b>13,500 weekly work credits</b><br>First 10,125 on any preset, then Fast GPT-OSS 20B<br>Top priority speed</p><a href="${link(STRIPE_LINKS.high_tide_monthly)}" target="_blank" rel="noopener">Subscribe — $39.99/mo</a> <a href="${link(STRIPE_LINKS.high_tide_yearly)}" target="_blank" rel="noopener">$399.99/yr</a></div>
+      <div class="plan"><b>Tsunami</b><p class="muted">$79.99/month · $799.99/year<br><b>24,000 weekly work credits</b><br>First 19,200 on any preset, then Fast GPT-OSS 20B<br>Elite priority speed</p><a href="${link(STRIPE_LINKS.tsunami_monthly)}" target="_blank" rel="noopener">Subscribe — $79.99/mo</a> <a href="${link(STRIPE_LINKS.tsunami_yearly)}" target="_blank" rel="noopener">$799.99/yr</a></div>
+      <div class="plan"><b>Leviathan</b><p class="muted">$149.99/month · $1,499.99/year<br><b>48,000 weekly work credits</b><br>First 38,400 on any preset, then Fast GPT-OSS 20B<br>Maximum priority speed</p><a href="${link(STRIPE_LINKS.leviathan_monthly)}" target="_blank" rel="noopener">Subscribe — $149.99/mo</a> <a href="${link(STRIPE_LINKS.leviathan_yearly)}" target="_blank" rel="noopener">$1,499.99/yr</a></div>
     </div>
     <p class="muted">Phone calls and video generation are planned for Deep Current and are <b>not included in any tier today</b> — when they launch, higher tiers will get the larger allowances. Subscriptions renew until cancelled. One-time payments are not lifetime plans.</p>
     <h3>Choose how to pay for Premium — same Premium either way</h3>

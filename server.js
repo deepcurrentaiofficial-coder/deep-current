@@ -306,19 +306,19 @@ const FREE_PER_DAY = 15;
 const PREMIUM_WEEKLY_CREDITS = 1500;
 const PREMIUM_FULL_MODEL_CREDITS = 1000;
 // Tier ladder (Don, Dec 20 2026): Muse-style structure, original names.
-// Paid tiers above Premium: checkout links are not created yet (Stripe step pending),
-// so they are shown as opening soon and cannot be bought until links exist;
-// the server already honors the tiers if granted/paid. Phone calls and
+// Paid tiers above Premium: Stripe Payment Links created Dec 21, 2026
+// (Managed Payments, same setup as Premium); checkout is live for all tiers.
+// Phone calls and
 // video generation are planned, NOT included in any tier today.
 const TIERS = {
   free:      { key:'free', name:'Free', monthlyCents:0, yearlyCents:0, weeklyCredits:0, fullModelCredits:0, rank:0, priority:'Standard speed', checkoutLive:true },
   premium:   { key:'premium', name:'Premium', monthlyCents:499, yearlyCents:4999, weeklyCredits:1500, fullModelCredits:1000, rank:1, priority:'Priority speed', checkoutLive:true },
-  undertow:  { key:'undertow', name:'Undertow', monthlyCents:999, yearlyCents:9999, weeklyCredits:3000, fullModelCredits:2100, rank:2, priority:'Faster priority speed', checkoutLive:false },
-  surge:     { key:'surge', name:'Surge', monthlyCents:1499, yearlyCents:14999, weeklyCredits:4500, fullModelCredits:3375, rank:3, priority:'Higher priority speed', checkoutLive:false },
-  breaker:   { key:'breaker', name:'Breaker', monthlyCents:2499, yearlyCents:24999, weeklyCredits:8000, fullModelCredits:6000, rank:4, priority:'Even higher priority speed', checkoutLive:false },
-  high_tide: { key:'high_tide', name:'High Tide', monthlyCents:3999, yearlyCents:39999, weeklyCredits:13500, fullModelCredits:10125, rank:5, priority:'Top priority speed', checkoutLive:false },
-  tsunami:   { key:'tsunami', name:'Tsunami', monthlyCents:7999, yearlyCents:79999, weeklyCredits:24000, fullModelCredits:19200, rank:6, priority:'Elite priority speed', checkoutLive:false },
-  leviathan: { key:'leviathan', name:'Leviathan', monthlyCents:14999, yearlyCents:149999, weeklyCredits:48000, fullModelCredits:38400, rank:7, priority:'Maximum priority speed', checkoutLive:false },
+  undertow:  { key:'undertow', name:'Undertow', monthlyCents:999, yearlyCents:9999, weeklyCredits:3000, fullModelCredits:2100, rank:2, priority:'Faster priority speed', checkoutLive:true },
+  surge:     { key:'surge', name:'Surge', monthlyCents:1499, yearlyCents:14999, weeklyCredits:4500, fullModelCredits:3375, rank:3, priority:'Higher priority speed', checkoutLive:true },
+  breaker:   { key:'breaker', name:'Breaker', monthlyCents:2499, yearlyCents:24999, weeklyCredits:8000, fullModelCredits:6000, rank:4, priority:'Even higher priority speed', checkoutLive:true },
+  high_tide: { key:'high_tide', name:'High Tide', monthlyCents:3999, yearlyCents:39999, weeklyCredits:13500, fullModelCredits:10125, rank:5, priority:'Top priority speed', checkoutLive:true },
+  tsunami:   { key:'tsunami', name:'Tsunami', monthlyCents:7999, yearlyCents:79999, weeklyCredits:24000, fullModelCredits:19200, rank:6, priority:'Elite priority speed', checkoutLive:true },
+  leviathan: { key:'leviathan', name:'Leviathan', monthlyCents:14999, yearlyCents:149999, weeklyCredits:48000, fullModelCredits:38400, rank:7, priority:'Maximum priority speed', checkoutLive:true },
 };
 const TIER_BY_AMOUNT = { 499:'premium', 4999:'premium', 999:'undertow', 9999:'undertow', 1499:'surge', 14999:'surge', 2499:'breaker', 24999:'breaker', 3999:'high_tide', 39999:'high_tide', 7999:'tsunami', 79999:'tsunami', 14999:'leviathan', 149999:'leviathan' };
 function tierOf(user) {
@@ -1196,7 +1196,7 @@ async function handleBridge(req, res, u, p, method) {
     if (method === 'GET' && p === '/api/bridge/status') {
       const s = bridgeSummary(user);
       return done(200, { ok: true, service: 'Deep Current', bridge: 'rumi-connector', version: 1,
-        models: 'GPT-OSS 120B/20B (honestly labeled)', premium: 'Premium $4.99/mo (1,500 credits/wk); Undertow $9.99 (3,000/wk), Surge $14.99 (4,500/wk), Breaker $24.99 (8,000/wk), High Tide $39.99 (13,500/wk), Tsunami $79.99 (24,000/wk), Leviathan $149.99 (48,000/wk) — checkout opening soon for tiers above Premium', tiers: Object.values(TIERS),
+        models: 'GPT-OSS 120B/20B (honestly labeled)', premium: 'Premium $4.99/mo (1,500 credits/wk); Undertow $9.99 (3,000/wk), Surge $14.99 (4,500/wk), Breaker $24.99 (8,000/wk), High Tide $39.99 (13,500/wk), Tsunami $79.99 (24,000/wk), Leviathan $149.99 (48,000/wk) — checkout live for all tiers', tiers: Object.values(TIERS),
         allowance: allowanceFor(user),
         account: s.account, agents: s.agents.length, pendingDrafts: s.pendingDrafts.length,
         dueFollowups: s.customers.dueCount, unpaidInvoices: s.documents.unpaidInvoiceCount,
