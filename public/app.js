@@ -1281,7 +1281,7 @@ async function renderBusiness(v){
   <div class="panel"><h3>📅 Schedule a meeting / appointment</h3>
   <div class="row"><input id="mtTitle" placeholder="Meeting title (e.g. Weekly team meeting)"></div>
   <div class="row" style="margin-top:6px"><input id="mtWhen" type="datetime-local" style="width:auto" aria-label="Meeting date and time">
-  <select id="mtDur" style="width:auto" aria-label="Duration"><option value="30">30 min</option><option value="60" selected>1 hour</option><option value="90">90 min</option><option value="120">2 hours</option></select>
+  <select id="mtDur" style="width:auto" aria-label="Duration"><option value="15">15 min</option><option value="30">30 min</option><option value="60" selected>1 hour</option><option value="90">90 min</option><option value="120">2 hours</option></select>
   <input id="mtWhere" placeholder="Where (office, address, or call link)"></div>
   <div class="row" style="margin-top:6px"><textarea id="mtAgenda" rows="3" placeholder="Agenda — what you will cover, one item per line"></textarea></div>
   <div id="mtAttendees" class="muted">Attendees: loading team…</div>
@@ -1338,7 +1338,13 @@ async function renderBusiness(v){
       }).join('');
       box.querySelectorAll('[data-biz-approve]').forEach(b=>b.onclick=async()=>{
         const msg = box.querySelector(`[data-biz-msg="${b.dataset.bizApprove}"]`);
-        if (!confirm('Send exactly this? This emails real people from your Gmail.')) return;
+        if (b.dataset.confirming !== '1') {
+          b.dataset.confirming = '1'; b.textContent = 'Confirm — send exactly this';
+          if (msg) msg.textContent = 'This sends from your Gmail to the people shown above. Tap Confirm to send.';
+          setTimeout(()=>{ if (b.dataset.confirming==='1') { delete b.dataset.confirming; b.textContent='✅ Approve & send'; if (msg) msg.textContent=''; } }, 15000);
+          return;
+        }
+        delete b.dataset.confirming;
         b.disabled = true; if (msg) msg.textContent = 'Sending…';
         try { const r = await api('/api/business/approve',{method:'POST',body:JSON.stringify({draftId:b.dataset.bizApprove,approved:true})});
           if (msg) msg.textContent = '✅ ' + r.message; setTimeout(()=>{drawDrafts(); if(typeof drawMoney==='function') drawMoney();}, 2500);
