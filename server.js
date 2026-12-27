@@ -486,22 +486,28 @@ function getToken(userId, provider) {
   if (!row) return null;
   return { access: decryptText(row.access_token), refresh: row.refresh_token ? decryptText(row.refresh_token) : null, expires_at: row.expires_at, scopes: row.scopes };
 }
-async function googleAccess(userId) {
+async function refreshGoogleAccess(userId, t) {
+  if (!t?.refresh) return null;
+  try {
+    const r = await fetchTimeout('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+      body: new URLSearchParams({ client_id: googleClientId(), client_secret: googleClientSecret(), refresh_token: t.refresh, grant_type: 'refresh_token' }).toString(),
+    }, 30000);
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j.access_token) return null;
+    db.prepare('UPDATE tokens SET access_token=?, expires_at=? WHERE user_id=? AND provider=?')
+      .run(encryptText(j.access_token), Date.now() + (j.expires_in || 3600) * 1000, userId, 'google');
+    return j.access_token;
+  } catch { return null; }
+}
+async function googleAccess(userId, forceRefresh = false) {
   const t = getToken(userId, 'google');
   if (!t) return null;
-  if (t.expires_at && Date.now() > t.expires_at - 60000 && t.refresh) {
-    try {
-      const r = await fetchTimeout('https://oauth2.googleapis.com/token', {
-        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
-        body: new URLSearchParams({ client_id: googleClientId(), client_secret: googleClientSecret(), refresh_token: t.refresh, grant_type: 'refresh_token' }).toString(),
-      }, 30000);
-      if (r.ok) {
-        const j = await r.json();
-        db.prepare('UPDATE tokens SET access_token=?, expires_at=? WHERE user_id=? AND provider=?')
-          .run(encryptText(j.access_token), Date.now() + (j.expires_in || 3600) * 1000, userId, 'google');
-        return j.access_token;
-      }
-    } catch {}
+  if (forceRefresh || (t.expires_at && Date.now() > t.expires_at - 60000)) {
+    const refreshed = await refreshGoogleAccess(userId, t);
+    if (refreshed) return refreshed;
+    if (forceRefresh) return null;
   }
   return t.access;
 }
@@ -509,19 +515,10 @@ async function googleApi(userId, url) {
   const token = await googleAccess(userId);
   if (!token) return { status: 401, body: null };
   let r = await fetchTimeout(url, { headers: { 'Authorization': 'Bearer ' + token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
-  if (r.status === 401) { // refresh once and retry
-    const t = getToken(userId, 'google');
-    if (t?.refresh) {
-      const rr = await fetchTimeout('https://oauth2.googleapis.com/token', {
-        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
-        body: new URLSearchParams({ client_id: googleClientId(), client_secret: googleClientSecret(), refresh_token: t.refresh, grant_type: 'refresh_token' }).toString(),
-      }, 30000);
-      if (rr.ok) {
-        const j = await rr.json();
-        db.prepare('UPDATE tokens SET access_token=?, expires_at=? WHERE user_id=? AND provider=?')
-          .run(encryptText(j.access_token), Date.now() + (j.expires_in || 3600) * 1000, userId, 'google');
-        r = await fetchTimeout(url, { headers: { 'Authorization': 'Bearer ' + j.access_token, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
-      }
+  if (r.status === 401) { // force one refresh and retry with the new token
+    const refreshed = await googleAccess(userId, true);
+    if (refreshed && refreshed !== token) {
+      r = await fetchTimeout(url, { headers: { 'Authorization': 'Bearer ' + refreshed, 'User-Agent': UA, 'Accept': 'application/json' } }, 30000);
     }
   }
   const body = await r.json().catch(() => null);
@@ -589,13 +586,32 @@ async function googleApiPost(userId, url, payload) {
   if (!token) return { status: 401, body: null };
   const call = (t) => fetchTimeout(url, { method:'POST', headers:{ 'Authorization':'Bearer '+t, 'Content-Type':'application/json', 'User-Agent':UA, 'Accept':'application/json' }, body: JSON.stringify(payload) }, 30000);
   let r = await call(token);
-  if (r.status === 401) { token = await googleAccess(userId); if (token) r = await call(token); }
+  if (r.status === 401) { token = await googleAccess(userId, true); if (token) r = await call(token); }
   const body = await r.json().catch(() => null);
   return { status: r.status, body };
 }
+function encodeMailHeader(value) {
+  const clean = cleanHeader(value, 300);
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  const words = [];
+  let chunk = '';
+  for (const ch of clean) {
+    if (Buffer.byteLength(chunk + ch, 'utf8') > 42) { words.push(chunk); chunk = ''; }
+    chunk += ch;
+  }
+  if (chunk) words.push(chunk);
+  return words.map(w => '=?UTF-8?B?' + Buffer.from(w, 'utf8').toString('base64') + '?=').join('\r\n ');
+}
+function formatMailRecipient(r) {
+  const name = cleanHeader(r.name, 120).replace(/[<>"]+/g, '').trim();
+  if (!name) return r.email;
+  const display = /^[A-Za-z0-9 .'-]+$/.test(name) ? name : encodeMailHeader(name);
+  return `${display} <${r.email}>`;
+}
 async function gmailSend(userId, recipients, subject, bodyText) {
-  const to = recipients.map(r => r.name ? `${r.name.replace(/[<>"\r\n]/g,'')} <${r.email}>` : r.email).join(', ');
-  const raw = Buffer.from(`To: ${to}\r\nSubject: ${cleanHeader(subject)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${bodyText}`, 'utf8').toString('base64url');
+  const to = recipients.map(formatMailRecipient).join(', ');
+  const body64 = Buffer.from(String(bodyText || ''), 'utf8').toString('base64').replace(/.{1,76}/g, '$&\r\n').trimEnd();
+  const raw = Buffer.from(`To: ${to}\r\nSubject: ${encodeMailHeader(subject)}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${body64}\r\n`, 'utf8').toString('base64url');
   return googleApiPost(userId, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { raw });
 }
 
@@ -1485,8 +1501,20 @@ function linkGoogleUser(user, profile, tok) {
     db.prepare('UPDATE goals SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE reminders SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     db.prepare('UPDATE saved_links SET user_id=? WHERE user_id=?').run(existing.id, user.id);
-    db.prepare('INSERT OR IGNORE INTO team_contacts(id,user_id,name,email,role,created_at) SELECT id,?,name,email,role,created_at FROM team_contacts WHERE user_id=?').run(existing.id, user.id);
+    // Move guest business work into the existing Google account. Updating
+    // the owner avoids primary-key collisions that INSERT OR IGNORE caused.
+    db.prepare('UPDATE team_contacts SET user_id=? WHERE user_id=? AND email NOT IN (SELECT email FROM team_contacts WHERE user_id=?)').run(existing.id, user.id, existing.id);
     db.prepare('DELETE FROM team_contacts WHERE user_id=?').run(user.id);
+    db.prepare('UPDATE drafts SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE customers SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE business_documents SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    db.prepare('UPDATE business_agents SET user_id=? WHERE user_id=? AND agent_key NOT IN (SELECT agent_key FROM business_agents WHERE user_id=?)').run(existing.id, user.id, existing.id);
+    db.prepare('DELETE FROM business_agents WHERE user_id=?').run(user.id);
+    if (!db.prepare('SELECT user_id FROM business_profile WHERE user_id=?').get(existing.id)) {
+      db.prepare('UPDATE business_profile SET user_id=? WHERE user_id=?').run(existing.id, user.id);
+    } else {
+      db.prepare('DELETE FROM business_profile WHERE user_id=?').run(user.id);
+    }
     db.prepare('UPDATE tokens SET user_id=? WHERE user_id=?').run(existing.id, user.id);
     // Carry first-touch referral attribution into the merged account (unless
     // the Google account already has one, or it would become self-referral).
@@ -1504,8 +1532,8 @@ function linkGoogleUser(user, profile, tok) {
   const premium = (owner && getSetting('legacy_owner_premium') === 'true') ? 1 : (target.premium || 0);
   db.prepare('UPDATE users SET google_sub=?, email=?, name=?, picture=?, is_owner=?, premium=? WHERE id=?')
     .run(profile.sub, profile.email || null, profile.name || null, profile.picture || null, owner ? 1 : 0, premium, target.id);
-  db.prepare("INSERT INTO tokens(user_id,provider,access_token,refresh_token,expires_at,scopes) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token, expires_at=excluded.expires_at, scopes=excluded.scopes")
-    .run(target.id, 'google', encryptText(tok.access_token), tok.refresh_token ? encryptText(tok.refresh_token) : null, Date.now() + (tok.expires_in || 3600) * 1000, googleScopes().join(' '));
+  db.prepare("INSERT INTO tokens(user_id,provider,access_token,refresh_token,expires_at,scopes) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,provider) DO UPDATE SET access_token=excluded.access_token, refresh_token=COALESCE(excluded.refresh_token, tokens.refresh_token), expires_at=excluded.expires_at, scopes=excluded.scopes")
+    .run(target.id, 'google', encryptText(tok.access_token), tok.refresh_token ? encryptText(tok.refresh_token) : null, Date.now() + (tok.expires_in || 3600) * 1000, tok.scope || googleScopes().join(' '));
   const sid = crypto.randomBytes(32).toString('hex');
   db.prepare('INSERT INTO sessions(id,user_id) VALUES(?,?)').run(sid, target.id);
   return { user: db.prepare('SELECT * FROM users WHERE id=?').get(target.id), sid };
@@ -2198,10 +2226,12 @@ const server = http.createServer(async (req, res) => {
         if (!d || d.status !== 'pending' || !['team_email','meeting',...BIZ_EMAIL_KINDS].includes(d.kind)) return sendJSON(res, 404, { error: 'Draft not found or already handled.' });
         if (b.approved !== true) return sendJSON(res, 400, { error: 'Approve the exact draft first — nothing sends without your approval.' });
         if (!user.google_sub) return sendJSON(res, 400, { error: 'Connect Google first (Business panel) so Deep Current can send from your Gmail and create the calendar event.' });
+        const claimed = db.prepare("UPDATE drafts SET status='sending' WHERE id=? AND user_id=? AND status='pending'").run(d.id, user.id);
+        if (!claimed.changes) return sendJSON(res, 409, { error: 'That draft is already being sent or has already been handled.' });
         const payload = JSON.parse(d.payload);
         if (BIZ_EMAIL_KINDS.includes(d.kind)) {
           const r = await gmailSend(user.id, payload.recipients, payload.subject, payload.body);
-          if (r.status < 200 || r.status >= 300) { console.error('business email send failed', r.status, JSON.stringify(r.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Gmail could not send that email (Google returned ' + r.status + '). Draft kept — check Google connection and try again.' }); }
+          if (r.status < 200 || r.status >= 300) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); console.error('business email send failed', r.status, JSON.stringify(r.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Gmail could not send that email (Google returned ' + r.status + '). Draft kept — check Google connection and try again.' }); }
           db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
           if (payload.customerId) db.prepare("UPDATE customers SET last_contact_at=datetime('now'), next_followup_date=COALESCE(?,next_followup_date), updated_at=datetime('now') WHERE id=? AND user_id=?").run(validDate(payload.nextFollowupDate),payload.customerId,user.id);
           if (payload.documentId && ['quote','invoice'].includes(d.kind)) db.prepare("UPDATE business_documents SET status='sent', sent_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND user_id=?").run(payload.documentId,user.id);
@@ -2218,7 +2248,7 @@ const server = http.createServer(async (req, res) => {
           reminders: { useDefault: true },
         };
         const ev = await googleApiPost(user.id, 'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all', event);
-        if (ev.status < 200 || ev.status >= 300) { console.error('business event create failed', ev.status, JSON.stringify(ev.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Calendar could not create that meeting (Google returned ' + ev.status + '). Draft kept — nothing was sent.' }); }
+        if (ev.status < 200 || ev.status >= 300) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); console.error('business event create failed', ev.status, JSON.stringify(ev.body)?.slice(0,300)); return sendJSON(res, 502, { error: 'Calendar could not create that meeting (Google returned ' + ev.status + '). Draft kept — nothing was sent.' }); }
         const mail = await gmailSend(user.id, payload.recipients, payload.emailSubject, payload.emailBody);
         db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
         const mailOk = mail.status >= 200 && mail.status < 300;
@@ -2242,24 +2272,26 @@ const server = http.createServer(async (req, res) => {
         const d = db.prepare('SELECT * FROM drafts WHERE id=? AND user_id=?').get(b.draftId, user.id);
         if (!d || d.status !== 'pending') return sendJSON(res, 404, { error: 'Draft not found or already handled.' });
         if (b.approved !== true) return sendJSON(res, 400, { error: 'Approve the exact draft first.' });
+        const claimed = db.prepare("UPDATE drafts SET status='sending' WHERE id=? AND user_id=? AND status='pending'").run(d.id, user.id);
+        if (!claimed.changes) return sendJSON(res, 409, { error: 'That draft is already being sent or has already been handled.' });
         const payload = JSON.parse(d.payload);
         if (d.kind === 'email') {
-          const token = await googleAccess(user.id);
-          if (!token) return sendJSON(res, 400, { error: 'Gmail is not connected.' });
-          const raw = Buffer.from(`To: ${cleanHeader(payload.to)}\r\nSubject: ${cleanHeader(payload.subject)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${payload.body}`).toString('base64url');
-          const r = await fetchTimeout('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': UA }, body: JSON.stringify({ raw }) }, 30000);
-          if (!r.ok) return sendJSON(res, 502, { error: 'Gmail send failed.' });
+          if (!user.google_sub) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); return sendJSON(res, 400, { error: 'Gmail is not connected.' }); }
+          const recipients = parseRecipients(payload.to);
+          if (!recipients.length) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); return sendJSON(res, 400, { error: 'That draft has no valid recipient.' }); }
+          const r = await gmailSend(user.id, recipients, payload.subject, payload.body);
+          if (r.status < 200 || r.status >= 300) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); return sendJSON(res, 502, { error: 'Gmail send failed.' }); }
           db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
           return sendJSON(res, 200, { ok: true, message: 'Email sent.' });
         }
         if (d.kind === 'event') {
-          const token = await googleAccess(user.id);
-          if (!token) return sendJSON(res, 400, { error: 'Calendar is not connected.' });
-          const r = await fetchTimeout('https://www.googleapis.com/calendar/v3/calendars/primary/events', { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': UA }, body: JSON.stringify(payload) }, 30000);
-          if (!r.ok) return sendJSON(res, 502, { error: 'Calendar event creation failed.' });
+          if (!user.google_sub) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); return sendJSON(res, 400, { error: 'Calendar is not connected.' }); }
+          const r = await googleApiPost(user.id, 'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all', payload);
+          if (r.status < 200 || r.status >= 300) { db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id); return sendJSON(res, 502, { error: 'Calendar event creation failed.' }); }
           db.prepare("UPDATE drafts SET status='sent' WHERE id=?").run(d.id);
           return sendJSON(res, 200, { ok: true, message: 'Event created.' });
         }
+        db.prepare("UPDATE drafts SET status='pending' WHERE id=? AND status='sending'").run(d.id);
         return sendJSON(res, 400, { error: 'Unknown draft kind.' });
       }
       if (method === 'GET' && p === '/api/spotify/me') {
