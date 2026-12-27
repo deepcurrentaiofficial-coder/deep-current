@@ -1280,7 +1280,7 @@ async function renderBusiness(v){
   <p class="muted" id="bizTeamMsg">Saved to your account${a.googleLinked?' and synced across devices':' (guest account in this browser — sign in with Google to sync)'}. Only people you add ever get emailed.</p></div>
   <div class="panel"><h3>📅 Schedule a meeting / appointment</h3>
   <div class="row"><input id="mtTitle" placeholder="Meeting title (e.g. Weekly team meeting)"></div>
-  <div class="row" style="margin-top:6px"><input id="mtWhen" type="datetime-local" style="width:auto" aria-label="Meeting date and time">
+  <div class="row" style="margin-top:6px"><label class="muted">Date <input id="mtDate" type="date" style="width:auto" aria-label="Meeting date"></label><label class="muted">Time <input id="mtTime" type="time" style="width:auto" aria-label="Meeting time"></label>
   <select id="mtDur" style="width:auto" aria-label="Duration"><option value="15">15 min</option><option value="30">30 min</option><option value="60" selected>1 hour</option><option value="90">90 min</option><option value="120">2 hours</option></select>
   <input id="mtWhere" placeholder="Where (office, address, or call link)"></div>
   <div class="row" style="margin-top:6px"><textarea id="mtAgenda" rows="3" placeholder="Agenda — what you will cover, one item per line"></textarea></div>
@@ -1376,7 +1376,7 @@ async function renderBusiness(v){
   $('#emAskRipple').onclick = () => { showView('chat'); const inp=$('#input');
     if (inp){ inp.value='Draft a professional email to my team — ask me what it needs to say, then give me the exact subject and body to paste into the Business panel for approval.'; syncComposer(); inp.focus(); } };
   $('#mtDraft').onclick = async () => {
-    const when = $('#mtWhen').value;
+    const when = ($('#mtDate').value && $('#mtTime').value) ? $('#mtDate').value + 'T' + $('#mtTime').value : '';
     if (!when) { alert('Pick a meeting date and time first.'); return; }
     try {
       await api('/api/business/draft',{method:'POST',body:JSON.stringify({
